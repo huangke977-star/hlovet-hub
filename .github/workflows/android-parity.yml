@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Run the selected Android device regression"
+        type: choice
+        default: loopback
+        options:
+          - loopback
+          - production
 
 jobs:
   parity:
@@ -32,3 +41,52 @@ jobs:
       - name: Build Android app and instrumentation APKs and run JVM tests
         working-directory: apps/android
         run: ./gradlew :prototype:assembleDebug :prototype:assembleDebugAndroidTest :prototype:testDebugUnitTest --no-daemon
+
+  device:
+    # 生产用例会写入测试话题，仅在人工选择或提交消息明确标记时启动。
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[android-device-qa]'))
+    needs: parity
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [loopback, production]
+        exclude:
+          - scenario: ${{ inputs.device == 'loopback' && 'production' || inputs.device == 'production' && 'loopback' || 'none' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Check memory and enable emulator acceleration
+        run: |
+          node apps/android/tools/run-android-with-memory-gate.mjs --check-only
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run the focused Android 15 regression
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          DEVICE_SCENARIO: ${{ matrix.scenario }}
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none -memory 2048
+          script: |
+            bash .github/scripts/android-device-regression.sh
+
+      - name: Preserve device reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-device-${{ matrix.scenario }}
+          path: apps/android/prototype/build/outputs/androidTest-results/connected/**/TEST-*.xml

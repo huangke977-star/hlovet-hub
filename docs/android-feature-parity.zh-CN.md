@@ -8,7 +8,7 @@
 
 设备或构建任务启动前检查可用物理内存，门槛为 `8 GiB`。保留现有工作区改动、历史 `tmp-*` 证据和业务数据。写操作使用可追溯的测试数据。Google/Passkey、FCM、生产 WebRTC、OSS/R2、外部 AI 和媒体服务按各自的真实条件验收，缺少条件的项目单独记录。
 
-生产匿名话题专项使用独立应用包名 `xyz.hlovet.portal.productionqa` 和 `NativeProductionAnonymousTopicDeviceTest`。仅在显式传入一次性 `productionAnonymousCase` 场景编号且配置为生产 API 时运行。每次创建一个带 `Android QA` 标记的话题并保留其测试记录。设备回环夹具继续用于稳定复现请求竞态。
+生产匿名话题专项使用独立应用包名 `xyz.hlovet.portal.productionqa.run…` 和 `NativeProductionAnonymousTopicDeviceTest`。仅在显式传入对应包名和一次性 `productionAnonymousCase` 场景编号且配置为生产 API 时运行。每次创建一个带 `Android QA` 标记的话题并保留其测试记录。设备回环夹具继续用于稳定复现请求竞态。GitHub Actions 的 Android parity checks 支持显式选择运行回环或生产设备用例。
 
 ## 匿名话题详情竞态修复与生产生命周期验收（2026-11-26）
 
