@@ -27,6 +27,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.ByteArrayOutputStream
@@ -109,16 +111,14 @@ class NativeProductionAnonymousTopicDeviceTest {
             val pickerPackage = Pattern.compile("com\\.(?:google\\.)?android\\.documentsui")
             tap("anonymous-topic-pick-files")
             val roots = By.pkg(pickerPackage).desc(Pattern.compile("Show roots|显示根目录"))
-            checkNotNull(device.wait(Until.findObject(roots), 15_000)) {
-                "DocumentsUI source drawer did not open: ${device.currentPackageName}"
-            }.click()
+            clickPickerControl(device, roots, "侧栏按钮")
             val downloads = By.pkg(pickerPackage).text(Pattern.compile("Downloads|下载"))
-            checkNotNull(device.wait(Until.findObject(downloads), 10_000)) { "Downloads source did not appear in DocumentsUI" }.click()
+            clickPickerControl(device, downloads, "Downloads 目录")
             val document = By.pkg(pickerPackage).text(name)
-            checkNotNull(device.wait(Until.findObject(document), 20_000)) { "Downloads image did not appear in DocumentsUI" }.longClick()
+            clickPickerControl(device, document, name, longPress = true)
             // 长按进入多选模式，从系统确认入口把 URI 交回 Android 发言区。
             val confirm = By.pkg(pickerPackage).res(Pattern.compile(".*/action_menu_(select|open)"))
-            checkNotNull(device.wait(Until.findObject(confirm), 10_000)) { "DocumentsUI did not expose its selection action" }.click()
+            clickPickerControl(device, confirm, "确认选取")
             waitFor(hasText(name))
             // 站点要求同一访客的连续发言留出间隔，选取文件期间可与等待重叠。
             SystemClock.sleep((6_300 - (SystemClock.elapsedRealtime() - messageSeenAt)).coerceAtLeast(0))
@@ -156,6 +156,28 @@ class NativeProductionAnonymousTopicDeviceTest {
             assertEquals("closed", closed.summary.status)
             assertFalse(closed.summary.isHidden)
         }
+    }
+
+    /**
+     * 在 device 的系统选择器内操作 selector 对应的控件。
+     * @param device 当前真实系统窗口所在设备。
+     * @param selector 限定系统包名和目标控件的查找条件。
+     * @param label 控件在此步骤的用途，用于失败定位。
+     * @param longPress 为 true 时长按条目启动多选，否则单击。
+     */
+    private fun clickPickerControl(device: UiDevice, selector: BySelector, label: String, longPress: Boolean = false) {
+        // 来源侧栏打开时系统会重新创建节点，旧节点失效时重新查找同一控件。
+        val deadline = SystemClock.uptimeMillis() + 20_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val node = device.wait(Until.findObject(selector), 1_000) ?: continue
+            try {
+                if (longPress) node.longClick() else node.click()
+                return
+            } catch (_: StaleObjectException) {
+                SystemClock.sleep(250)
+            }
+        }
+        error("系统文件选择器无法操作 $label，当前前台为 ${device.currentPackageName}")
     }
 
     /**
