@@ -25,9 +25,10 @@ internal object NativeInstallApi {
 
     fun latestRelease(): NativeAndroidRelease? = NativeAdminAndroidApi.latest()
 
+    /** 返回供浏览器检查 Manifest 与 Service Worker 的网页安装入口。 */
     fun webInstallUrl(): String {
-        val origin = baseUrl.substringBeforeLast("/api").trimEnd('/').ifBlank { baseUrl }
-        return "$origin/install"
+        // 安装页属于站点而非 JSON API；配置不同主机时仍打开实际网页。
+        return "${nativePortalBaseUrl()}/install"
     }
 
     private fun request(path: String): JSONObject {

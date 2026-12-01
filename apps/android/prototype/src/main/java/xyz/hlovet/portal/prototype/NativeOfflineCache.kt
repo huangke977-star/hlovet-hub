@@ -95,9 +95,8 @@ internal object NativeOfflineCache {
         // 只迁移当前来源命名空间内引用的媒体，目标已有缓存优先。
         val directory = File(context.filesDir, MEDIA_DIRECTORY)
         mediaPaths.filter(String::isNotBlank).forEach { path ->
-            // 默认构建保留网页/API 分域时的媒体解析规则，测试显式来源则按其 API 地址解析。
-            val mediaPath = if (apiBaseUrl == BuildConfig.API_BASE_URL) nativeMediaUrl(path) else path
-            val url = resolveUrl(mediaPath, apiBaseUrl)
+            // 目标缓存键按接口地址生成，早期直接使用原始路径的缓存仍可迁移。
+            val url = resolveUrl(path, apiBaseUrl)
             val newKey = NativeOfflineOrigin.key("media|$normalizedStable|$url", apiBaseUrl)
             listOf(url, path).distinct().forEach legacyMedia@ { oldUrl ->
                 val oldKey = NativeOfflineOrigin.key("media|$normalizedLegacy|$oldUrl", apiBaseUrl)
@@ -281,7 +280,7 @@ internal object NativeOfflineCache {
         val candidates = paths.asSequence()
             .map(String::trim)
             .filter(String::isNotBlank)
-            .map(::nativeMediaUrl)
+            .map { resolveUrl(it, apiBaseUrl) }
             .distinct()
             .toList()
         val selected = candidates.take(maxItems.coerceAtLeast(0))
@@ -399,16 +398,8 @@ internal object NativeOfflineCache {
 
     /** 将媒体 value 解析为 apiBaseUrl 对应的绝对 URL，绝对外部地址保持不变。 */
     private fun resolveUrl(value: String, apiBaseUrl: String = BuildConfig.API_BASE_URL): String {
-        // 相对附件路径必须跟随缓存来源解析，不使用固定的生产服务器地址。
-        val normalized = value.trim()
-        if (normalized.startsWith("http://") || normalized.startsWith("https://")) return normalized
-        if (normalized.startsWith("//")) return "https:$normalized"
-        val base = apiBaseUrl.trimEnd('/')
-        return if (normalized.startsWith("/api/")) {
-            base.substringBeforeLast("/api") + normalized
-        } else {
-            "$base/${normalized.trimStart('/')}"
-        }
+        // 即时预览和缓存下载按同一套路径规则解析，缓存来源由调用方传入。
+        return nativeMediaUrl(value, apiBaseUrl)
     }
 
     private fun fileExtension(originalName: String, mimeType: String): String {

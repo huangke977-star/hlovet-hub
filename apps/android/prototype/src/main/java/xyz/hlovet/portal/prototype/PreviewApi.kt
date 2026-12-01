@@ -287,19 +287,18 @@ internal object PreviewApi {
         nativePreviewJsonRequest(client, baseUrl + path, accessToken)
     }
 
+    /** 将 API 返回的媒体 path 解析为绝对地址；完整地址保留原来源。 */
     internal fun apiAbsoluteUrl(path: String): String {
-        if (path.startsWith("http://") || path.startsWith("https://")) return path
-        return if (path.startsWith("/api/")) {
-            baseUrl.substringBeforeLast("/api") + path
-        } else {
-            baseUrl + "/" + path.trimStart('/')
-        }
+        // 带 /api 的资源路径只拼一次前缀，未带前缀的路径仍相对于实际 API。
+        return nativeMediaUrl(path, baseUrl)
     }
 
+    /** 将站点配置的 path 解析为绝对地址，完整外部地址不改写。 */
     internal fun siteAbsoluteUrl(path: String): String {
+        // 背景等站点资源优先跟随网页来源，避免预览包访问 API 主机上的网页路径。
         if (path.startsWith("http://") || path.startsWith("https://")) return path
         val origin = BuildConfig.PORTAL_BASE_URL.trimEnd('/').ifBlank {
-            baseUrl.substringBeforeLast("/api")
+            nativeApiParentUrl(baseUrl)
         }
         return origin + "/" + path.trimStart('/')
     }

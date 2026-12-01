@@ -189,10 +189,10 @@ internal object NativeAdminSettingsApi {
         requestJson("/site-settings/taxonomies/$id", accessToken, "DELETE")
     }
 
+    /** 将站点资源 path 解析为绝对地址，已含 /api 的资源路径不重复添加前缀。 */
     fun resolveUrl(path: String): String {
-        if (path.startsWith("http://") || path.startsWith("https://")) return path
-        val origin = baseUrl.substringBeforeLast("/api").trimEnd('/')
-        return if (path.startsWith("/api/")) origin + path else baseUrl + "/" + path.trimStart('/')
+        // 保留外部资源地址；站内路径跟随当前 API，不截断 api 开头的域名。
+        return nativeMediaUrl(path, baseUrl)
     }
 
     private fun taxonomyJson(kind: String, name: String, color: String, sortOrder: Int, enabled: Boolean) = JSONObject().apply {

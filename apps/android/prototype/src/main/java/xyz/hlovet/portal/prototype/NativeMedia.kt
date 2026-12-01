@@ -31,6 +31,7 @@ import android.provider.OpenableColumns
 import androidx.compose.material3.Text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.URI
 
 internal fun readNativeUploadFile(context: Context, uri: Uri, maxBytes: Long): NativeUploadFile {
     val resolver = context.contentResolver
@@ -85,33 +86,44 @@ internal fun readNativeChatUploadFile(context: Context, uri: Uri): NativeUploadF
     return NativeUploadFile(name, mimeType, bytes)
 }
 
-internal fun nativeMediaUrl(path: String): String {
-    if (path.startsWith("http://") || path.startsWith("https://")) return path
-    val apiBase = BuildConfig.API_BASE_URL.trimEnd('/')
-    val origin = nativePortalBaseUrl()
-    return when {
-        path.startsWith("/api/") -> "$origin$path"
-        // API responses expose avatar, cover, article and attachment paths
-        // relative to the API root, even when the path does not contain /api.
-        path.startsWith('/') -> "$apiBase$path"
-        else -> "$apiBase/${path.trimStart('/')}"
+/**
+ * 将接口返回的媒体地址解析为供预览和缓存使用的绝对 URL。
+ * @param path 接口返回的头像、封面、背景或附件地址。
+ * @param apiBaseUrl 当前接口或离线缓存绑定的接口地址。
+ * @return 媒体实际地址，外部 HTTPS 地址保留原来源。
+ */
+internal fun nativeMediaUrl(path: String, apiBaseUrl: String = BuildConfig.API_BASE_URL): String {
+    // 外部媒体保持自身来源，协议相对路径沿用缓存的 HTTPS 解析规则。
+    val normalized = path.trim()
+    if (normalized.startsWith("http://", ignoreCase = true) || normalized.startsWith("https://", ignoreCase = true)) {
+        return normalized
     }
+    if (normalized.startsWith("//")) return "https:$normalized"
+
+    // 带 /api 的站内媒体同样由接口服务器提供，网关前缀只拼接一次。
+    val apiBase = apiBaseUrl.trim().trimEnd('/')
+    return if (normalized.startsWith("/api/")) nativeApiParentUrl(apiBase) + normalized
+    else "$apiBase/${normalized.trimStart('/')}"
 }
 
 private const val DEFAULT_NATIVE_PORTAL_BASE_URL = "https://5200918.xyz"
 
-/**
- * The API property is also the source of truth for relative portal/media URLs.
- * Keeping this here prevents a second hard-coded production origin in the
- * native client when a preview build points at another server.
- */
+/** 由 apiBaseUrl 得到去掉末尾 API 路径的地址；保留主机、端口和任何网关前缀。 */
+internal fun nativeApiParentUrl(apiBaseUrl: String): String {
+    // 只检查 URI 的路径分量，不能把 api 开头的域名或名为 api 的主机当成路径。
+    val base = apiBaseUrl.trim().trimEnd('/')
+    val uri = runCatching { URI(base) }.getOrNull() ?: return base
+    return if (uri.rawPath?.endsWith("/api") == true && uri.rawQuery == null && uri.rawFragment == null) {
+        base.removeSuffix("/api")
+    } else base
+}
+
+/** 返回用于站内路由和媒体加载的站点地址；没有站点配置时才由 API 地址推导。 */
 internal fun nativePortalBaseUrl(): String {
-    val configured = BuildConfig.PORTAL_BASE_URL.trim().trimEnd('/').ifBlank {
-        BuildConfig.API_BASE_URL.trim().trimEnd('/')
+    // BuildConfig 已提供站点来源；单独部署 API 时不能用接口主机替换网页主机。
+    return BuildConfig.PORTAL_BASE_URL.trim().trimEnd('/').ifBlank {
+        nativeApiParentUrl(BuildConfig.API_BASE_URL).ifBlank { DEFAULT_NATIVE_PORTAL_BASE_URL }
     }
-    if (configured.isBlank()) return DEFAULT_NATIVE_PORTAL_BASE_URL
-    val origin = configured.substringBefore("/api", missingDelimiterValue = configured).trimEnd('/')
-    return origin.ifBlank { DEFAULT_NATIVE_PORTAL_BASE_URL }
 }
 
 /** 返回实际配置的唯一站点主机，用于站内路由与认证回调；不隐式信任未部署的域名别名。 */

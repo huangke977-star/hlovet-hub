@@ -44,10 +44,10 @@ internal class NativeChatSocket(
     private val callbackHandler = Handler(Looper.getMainLooper())
     @Volatile private var callbackGeneration = 0L
 
+    /** 聊天命名空间位于 API 地址的父级，接口域名和代理前缀与 PC 保持一致。 */
     private val socketOrigin: String
-        get() = BuildConfig.API_BASE_URL.trimEnd('/').let { base ->
-            base.substringBefore("/api").ifBlank { "https://5200918.xyz" }
-        }
+        // /chat 与 API 共用后端；站点来源只在接口地址未配置时兜底。
+        get() = nativeApiParentUrl(BuildConfig.API_BASE_URL).ifBlank { nativePortalBaseUrl() }
 
     /** 建立唯一的聊天连接；只有服务端完成鉴权后才通知可用，临时断网持续自动重试。 */
     fun connect() {
