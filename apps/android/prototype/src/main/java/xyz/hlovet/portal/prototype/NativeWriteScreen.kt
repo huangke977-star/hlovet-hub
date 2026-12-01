@@ -4772,6 +4772,34 @@ internal fun buildNativeRichEditorHtml(
             updateToolbarState();
             report();
           }));
+          // 取消当前选区中的链接，折叠光标位于链接内时取消整个链接并保留光标。
+          function unlinkSelection() {
+            // 选中文本时保留 Chromium 的部分取消行为，避免移除选区外的链接。
+            var range = captureSelection();
+            if (!range) return;
+            if (!range.collapsed) {
+              document.execCommand('unlink', false, null);
+              return;
+            }
+
+            // Chromium 对折叠光标执行 unlink 不会改正文。移动链接的子节点，保留已有行内格式和文字。
+            var element = selectionElement();
+            var anchor = element && element.closest('a[href]');
+            if (!anchor || !editor.contains(anchor)) return;
+            var caretNode = range.startContainer;
+            var caretOffset = range.startOffset;
+            if (caretNode === anchor) {
+              caretNode = anchor.parentNode;
+              caretOffset += Array.prototype.indexOf.call(caretNode.childNodes, anchor);
+            }
+            anchor.replaceWith.apply(anchor, Array.prototype.slice.call(anchor.childNodes));
+
+            // 节点移动会改变活跃 Range 的边界，按原始光标位置重新登记编辑器选区。
+            range.setStart(caretNode, caretOffset);
+            range.collapse(true);
+            savedRange = range.cloneRange();
+            restoreSelection();
+          }
           document.querySelectorAll('[data-command]').forEach(function(button) {
             button.addEventListener('mousedown', function(event) { event.preventDefault(); });
             button.addEventListener('click', function() {
@@ -4790,6 +4818,7 @@ internal fun buildNativeRichEditorHtml(
                 return;
               }
               if (command === 'removeFormat') clearFormatting();
+              else if (command === 'unlink') unlinkSelection();
               else document.execCommand(command, false, value);
               updateToolbarState();
               report();

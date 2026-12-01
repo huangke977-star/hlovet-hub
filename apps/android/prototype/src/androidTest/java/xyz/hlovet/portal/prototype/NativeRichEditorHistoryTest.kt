@@ -183,6 +183,33 @@ class NativeRichEditorHistoryTest {
         assertTrue(snapshot("mixed-redo").contains("data-checked=\"true\""))
     }
 
+    /** 光标在链接内时可取消整个链接，选中文本时只取消选区内的链接。 */
+    @Test fun unlinkSupportsCaretAndSelectedText() {
+        // 从正文内的折叠光标触发实际工具栏，核对文字、加粗样式、光标和撤销历史。
+        open("<p>before <a href=\"https://example.com\"><strong>linked</strong></a> after</p>")
+        val original = snapshot("link-original")
+        select("#editor a strong", 2)
+        command("unlink")
+        assertEquals("<p>before <strong>linked</strong> after</p>", snapshot("link-caret"))
+        assertEquals("true", evaluate("window.getSelection().isCollapsed && window.getSelection().anchorNode.parentElement.matches('#editor strong')"))
+        assertEquals("2", evaluate("window.getSelection().anchorOffset"))
+        command("undo")
+        assertEquals(original, snapshot("link-undo"))
+        command("redo")
+        assertEquals("0", evaluate("document.querySelectorAll('#editor a').length"))
+
+        // 选中链接的中段时仅处理选区，首尾仍指向原地址，撤销一次即可复原。
+        command("undo")
+        select("#editor a strong", 1, 4)
+        command("unlink")
+        assertEquals("true", evaluate("""
+            Array.from(document.querySelectorAll('#editor a')).map(link => link.textContent).join(',') === 'l,ed'
+                && String(window.getSelection()) === 'ink'
+        """.trimIndent()))
+        command("undo")
+        assertEquals(original, snapshot("link-selection-undo"))
+    }
+
     /** 普通键入可成组撤销，撤销后新输入必须让旧重做分支失效。 */
     @Test fun nativeTypingGroupsAndNewInputInvalidatesRedo() {
         // 真正的 Android 按键验证 beforeinput/input，不借助脚本直接拼接文字。
