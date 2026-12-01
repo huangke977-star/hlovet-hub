@@ -21,7 +21,7 @@
 ## 当前设备与生产复验（2026-12-01）
 
 - 提交 `42a8444` 已通过 Debug APK、AndroidTest APK 和 JVM 测试。Android 15 的 JUnit 报告为回环 `10/10`、生产匿名 `1/1`，均无失败、错误或跳过。回环覆盖筛选与详情重试并发、关闭后的回包处理和只读状态。生产场景从 Android 页面创建话题、发言、恢复身份、关闭和重开，PNG 由生产 multipart API 上传后在 Android 查看。[构建和设备报告](https://github.com/huangke977-star/hlovet-hub/actions/runs/46602788575)
-- 提交 `824fa0f` 改为让生产场景从真实系统选择器选取 PNG，经 Android 发言区提交，检查生产附件元数据、原图解码后的显示和点赞计数。附件选择和读取结果绑定发起操作的弹窗，同一话题关闭后再打开会获得新的草稿。
+- 提交 `6f5164e` 的 Debug APK、AndroidTest APK 和 JVM 测试通过。Android 15 回环 `10/10`、生产匿名 `1/1`，均无失败、错误或跳过。生产用例通过系统 Downloads 选择 PNG，由 Android 发言区提交，并验证原图解码、点赞、关闭和重开。服务端回读确认话题 `11` 最终为关闭状态，保留两条测试发言、一张 PNG 和一次点赞。附件选择返回和读取结果绑定发起操作的弹窗，关闭后重开会进入新的草稿。[最新构建和设备报告](https://github.com/huangke977-star/hlovet-hub/actions/runs/46613689623)
 - 发布计划专项已接入生产模式，待设备登录普通测试账号后运行。它通过独立私有文章验证保存、重开回显、清除计划及服务端自然发布和下线。生产运行传入 instrumentation 参数 `productionArticleScheduleCase` 和 `productionArticleScheduleUserId`，其中场景编号为 8 至 16 位字母、数字或短横线，用户编号与设备上已登录的测试用户一致。生产社交与后台写入，以及 Google、Passkey、FCM、WebRTC、OSS/R2 和外部 AI/媒体仍待真实验收。
 
 ## 当前状态复核（2026-11-18，服务器可达性与内存门禁）
