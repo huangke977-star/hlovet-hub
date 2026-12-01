@@ -118,15 +118,29 @@ internal object NativeAnonymousTopicApi {
         accessToken = accessToken,
     ).toPage(page, pageSize)
 
-    fun get(context: Context, id: Int, beforeSequence: Int? = null): NativeAnonymousTopicDetail = requestGet(
-        path = "/anonymous-topics/$id${detailQuery(beforeSequence)}",
-        context = context,
-    ).toDetail()
+    /**
+     * 以当前设备的访客身份读取公开详情。
+     * @param context 用于读取本机访客标识的 Android 上下文。
+     * @param id 要读取的话题编号。
+     * @param beforeSequence 仅读取该序号之前的消息；为空时读取最新窗口。
+     * @return 与请求编号一致的详情，无发言时返回空消息列表。
+     */
+    fun get(context: Context, id: Int, beforeSequence: Int? = null): NativeAnonymousTopicDetail {
+        // 公开接口按访客身份返回喜欢和互动状态，解析时以请求编号校验回包。
+        return requestGet("/anonymous-topics/$id${detailQuery(beforeSequence)}", context = context).toDetail(id)
+    }
 
-    fun getAdmin(accessToken: String, id: Int, beforeSequence: Int? = null): NativeAnonymousTopicDetail = requestGet(
-        path = "/anonymous-topics/admin/$id${detailQuery(beforeSequence)}",
-        accessToken = accessToken,
-    ).toDetail()
+    /**
+     * 读取管理端详情，保留审核所需的可见性信息。
+     * @param accessToken 当前管理员访问令牌。
+     * @param id 要审核的话题编号。
+     * @param beforeSequence 仅读取该序号之前的消息；为空时读取最新窗口。
+     * @return 与请求编号一致的详情，无发言时返回空消息列表。
+     */
+    fun getAdmin(accessToken: String, id: Int, beforeSequence: Int? = null): NativeAnonymousTopicDetail {
+        // 管理详情使用独立鉴权路径，与公开详情采用相同的回包编号校验。
+        return requestGet("/anonymous-topics/admin/$id${detailQuery(beforeSequence)}", accessToken = accessToken).toDetail(id)
+    }
 
     fun create(context: Context, title: String, nickname: String, password: String): NativeAnonymousTopicSummaryAndIdentity = requestMutation(
         path = "/anonymous-topics",
@@ -316,11 +330,20 @@ internal object NativeAnonymousTopicApi {
         totalPages = optInt("totalPages", 1),
     )
 
-    private fun JSONObject.toDetail(): NativeAnonymousTopicDetail = NativeAnonymousTopicDetail(
-        summary = toSummary(),
-        messages = optJSONArray("messages").toTopicMessages(),
-        hasMore = optBoolean("hasMore"),
-    )
+    /**
+     * 解析公开和管理端共用的详情结构，返回摘要、消息及历史分页状态。
+     * @param requestedId 请求的话题编号；回包缺失编号或编号不一致时按加载失败处理。
+     * @return 已校验话题编号的详情。
+     */
+    private fun JSONObject.toDetail(requestedId: Int): NativeAnonymousTopicDetail {
+        // 详情与 PC 共用扁平响应，摘要跟 messages 同级；拒绝把默认编号 0 当成有效话题。
+        val summary = toSummary()
+        check(summary.id > 0 && summary.id == requestedId) {
+            nativePhrase("匿名话题详情与请求不匹配。", "The anonymous topic response does not match the request.")
+        }
+        // 消息为空时仍允许打开对应话题，历史入口由服务端的 hasMore 决定。
+        return NativeAnonymousTopicDetail(summary, optJSONArray("messages").toTopicMessages(), optBoolean("hasMore"))
+    }
 
     private fun JSONObject.toSummaryAndIdentity() = NativeAnonymousTopicSummaryAndIdentity(
         summary = toSummary(),
@@ -376,7 +399,9 @@ internal object NativeAnonymousTopicApi {
         for (index in 0 until (this@toTopicMessages?.length() ?: 0)) this@toTopicMessages?.optJSONObject(index)?.let { add(it.toMessage()) }
     }
 
+    /** 解析消息附件供行内预览使用，服务端未提供缩略图时保留空值。 */
     private fun JSONArray?.toArticleAttachments(): List<NativeArticleAttachment> = buildList {
+        // 下载地址与媒体类型决定展示方式，JSON null 不能当成缩略图地址使用。
         for (index in 0 until (this@toArticleAttachments?.length() ?: 0)) {
             this@toArticleAttachments?.optJSONObject(index)?.let { value ->
                 add(
@@ -387,7 +412,7 @@ internal object NativeAnonymousTopicApi {
                         mimeType = value.optString("mimeType"),
                         sizeBytes = value.optLong("sizeBytes"),
                         downloadUrl = value.optString("downloadUrl"),
-                        thumbnailUrl = value.optString("thumbnailUrl").takeIf(String::isNotBlank),
+                        thumbnailUrl = if (value.isNull("thumbnailUrl")) null else value.optString("thumbnailUrl").takeIf(String::isNotBlank),
                     ),
                 )
             }

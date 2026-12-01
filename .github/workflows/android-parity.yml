@@ -29,6 +29,6 @@ jobs:
       - name: Check PC and Android API mappings
         run: node apps/android/tools/check-api-parity.mjs
 
-      - name: Run Android JVM tests
+      - name: Build Android app and instrumentation APKs and run JVM tests
         working-directory: apps/android
-        run: ./gradlew :prototype:compileDebugKotlin :prototype:testDebugUnitTest --no-daemon
+        run: ./gradlew :prototype:assembleDebug :prototype:assembleDebugAndroidTest :prototype:testDebugUnitTest --no-daemon

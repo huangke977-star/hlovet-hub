@@ -2,10 +2,7 @@
 
 package xyz.hlovet.portal.prototype
 
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -28,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -64,6 +62,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +75,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,6 +104,18 @@ internal fun nativeAnonymousTopicAccess(management: Boolean, isAdministrator: Bo
     !management -> NativeAnonymousTopicAccess.Public
     isAdministrator -> NativeAnonymousTopicAccess.Management
     else -> NativeAnonymousTopicAccess.Denied
+}
+
+/** 记录一次详情读取失败，重试时沿用同一话题和历史消息游标。 */
+private data class AnonymousTopicLoadFailure(val id: Int, val beforeSequence: Int?, val message: String)
+
+// 与 PC 发言输入区及创建消息接口的正文上限一致。
+private const val ANONYMOUS_MESSAGE_MAX_LENGTH = 2_000
+
+/** 返回当前话题是否能发言，输入区和提交入口共用此规则。 */
+private fun NativeAnonymousTopicSummary.acceptsMessages(): Boolean {
+    // 隐藏或关闭的话题即使能查看详情，也不能发送正文或附件。
+    return status == "active" && !isHidden
 }
 
 /** 展示 session 对应的匿名列表与讨论弹窗；management 仅用于审核入口，onBack 返回宿主。
@@ -135,10 +148,17 @@ internal fun NativeAnonymousTopicsScreen(
     var visibility by remember { mutableStateOf("visible") }
     var loading by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
     var listError by remember { mutableStateOf<String?>(null) }
+    var createError by remember { mutableStateOf<String?>(null) }
+    var identityError by remember { mutableStateOf<String?>(null) }
+    var detailError by remember { mutableStateOf<String?>(null) }
+    var topicLoadFailure by remember { mutableStateOf<AnonymousTopicLoadFailure?>(null) }
+    var favoriteError by remember { mutableStateOf<String?>(null) }
+    var favoritePending by remember { mutableStateOf(false) }
     var topic by remember { mutableStateOf<NativeAnonymousTopicDetail?>(null) }
     var topicLoading by remember { mutableStateOf(false) }
+    // 写入可以晚于弹窗关闭完成，关闭次数用于区分再次打开的同一话题。
+    var topicDismissVersion by remember { mutableIntStateOf(0) }
     var createOpen by remember { mutableStateOf(false) }
     var identityOpen by remember { mutableStateOf(false) }
     var identityCreate by remember { mutableStateOf(false) }
@@ -154,11 +174,12 @@ internal fun NativeAnonymousTopicsScreen(
     val listRequestGeneration = remember { NativeRequestGeneration() }
     val topicRequestGeneration = remember { NativeRequestGeneration() }
 
-    // 系统多选文件返回后统一检查数量和总大小，拒绝时保留现有附件与正文。
+    // 系统选择器返回时重新核对话题状态，再校验附件限制；拒绝时保留已有草稿。
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val selected = topic?.summary ?: return@rememberLauncherForActivityResult
+        if (uris.isEmpty() || saving || !selected.acceptsMessages()) return@rememberLauncherForActivityResult
         if (nativeAttachmentSelectionExceedsLimit(pendingFiles.size, uris.size)) {
-            error = nativePhrase(
+            detailError = nativePhrase(
                 "一条匿名发言最多包含 $NATIVE_CHAT_MAX_ATTACHMENTS 个附件。",
                 "An anonymous message can include up to $NATIVE_CHAT_MAX_ATTACHMENTS attachments.",
             )
@@ -170,41 +191,51 @@ internal fun NativeAnonymousTopicsScreen(
                     uris.map { uri -> readNativeChatUploadFile(context, uri) }
                 }
             }.onSuccess { files ->
+                // 文件读取期间可能刷新话题状态或退出弹窗，不把新附件加到不可发言的草稿。
+                val current = topic?.summary
+                if (current?.id != selected.id || saving || !current.acceptsMessages()) return@onSuccess
                 if (nativeAttachmentSelectionExceedsLimit(pendingFiles.size, files.size)) {
-                    error = nativePhrase(
+                    detailError = nativePhrase(
                         "一条匿名发言最多包含 $NATIVE_CHAT_MAX_ATTACHMENTS 个附件。",
                         "An anonymous message can include up to $NATIVE_CHAT_MAX_ATTACHMENTS attachments.",
                     )
                 } else if ((pendingFiles + files).sumOf { it.bytes.size.toLong() } > NATIVE_CHAT_MAX_BATCH_BYTES) {
-                    error = nativePhrase("附件总大小不能超过 50 MB。", "Attachments cannot exceed 50 MB in total.")
+                    detailError = nativePhrase("附件总大小不能超过 50 MB。", "Attachments cannot exceed 50 MB in total.")
                 } else {
                     pendingFiles += files
                 }
-            }.onFailure { error = it.message ?: nativePhrase("附件读取失败。", "Could not read the attachment.") }
+            }.onFailure {
+                // 只向发起选择的详情报告文件读取失败。
+                if (topic?.summary?.id == selected.id) {
+                    detailError = it.message ?: nativePhrase("附件读取失败。", "Could not read the attachment.")
+                }
+            }
         }
     }
 
-    /** 按 reset 重读第一页或追加下一页，仅请求当前公开/管理范围内的话题。 */
+    /**
+     * 读取当前公开或管理范围内的话题；追加失败时保留已读页面。
+     * @param reset 为 true 时重读第一页，否则追加下一页。
+     */
     fun loadTopics(reset: Boolean = true) {
         // 只有追加分页需要等待当前请求结束；新的搜索或筛选条件必须开启新代际，不能被旧请求阻塞。
         if (!reset && loading) return
         // 管理权限拒绝不能降级成公开列表。
         if (managementDenied) {
-            error = nativePhrase("需要管理员权限才能打开匿名话题管理。", "Administrator access is required to manage anonymous topics.")
+            listError = nativePhrase("需要管理员权限才能打开匿名话题管理。", "Administrator access is required to manage anonymous topics.")
             loading = false
             return
         }
         // 管理入口的登录令牌失效时停止请求，禁止静默退回权限范围更窄但语义不同的公开列表。
         if (management && session?.accessToken.isNullOrBlank()) {
-            error = nativePhrase("管理员登录状态已失效，请重新登录。", "The administrator session has expired. Please sign in again.")
+            listError = nativePhrase("管理员登录状态已失效，请重新登录。", "The administrator session has expired. Please sign in again.")
             loading = false
             return
         }
         // 每次重读或分页都登记请求代际，回包只允许更新当前条件对应的列表。
         val requestGeneration = listRequestGeneration.begin()
         loading = true
-        error = null
-        if (reset) listError = null
+        listError = null
         val targetPage = if (reset) 1 else page + 1
         if (reset) {
             // 新条件开始后立即移除旧结果，避免旧关键词的内容在等待期间继续显示。
@@ -229,6 +260,8 @@ internal fun NativeAnonymousTopicsScreen(
                     page = result.page
                     pageTotal = result.totalPages
                     listError = null
+                    // 读到第一页即可恢复喜欢按钮，不重发先前结果不明的切换请求。
+                    if (reset) favoriteError = null
                 }
             }.onFailure {
                 if (listRequestGeneration.isCurrent(requestGeneration)) {
@@ -241,24 +274,26 @@ internal fun NativeAnonymousTopicsScreen(
         }
     }
 
-    /** 读取指定话题的最新消息，或按消息序号向前加载历史；失败时保留当前阅读内容。
+    /**
+     * 读取指定话题的最新消息，或按消息序号向前加载历史；失败时保留当前阅读内容。
      * @param id 要读取的话题编号。
      * @param beforeSequence 仅读取该序号之前的消息；为空时读取最新消息窗口。
      */
     fun loadTopic(id: Int, beforeSequence: Int? = null) {
         // 详情与列表使用相同角色范围，管理权限不足时不请求任何详情。
         if (managementDenied) {
-            error = nativePhrase("需要管理员权限才能打开匿名话题管理。", "Administrator access is required to manage anonymous topics.")
+            detailError = nativePhrase("需要管理员权限才能打开匿名话题管理。", "Administrator access is required to manage anonymous topics.")
             return
         }
         // 管理页面的详情读取必须携带登录令牌，不能在会话失效后回落到公开详情接口。
         if (management && session?.accessToken.isNullOrBlank()) {
-            error = nativePhrase("管理员登录状态已失效，请重新登录。", "The administrator session has expired. Please sign in again.")
+            detailError = nativePhrase("管理员登录状态已失效，请重新登录。", "The administrator session has expired. Please sign in again.")
             return
         }
         // 详情切换、刷新和加载历史都开启新代际，旧话题的迟到回包不能覆盖当前弹窗。
         val requestGeneration = topicRequestGeneration.begin()
         topicLoading = true
+        topicLoadFailure = null
         // 历史消息按服务端编号去重，最新窗口由服务端重新核对可见性。
         scope.launch {
             runCatching {
@@ -272,15 +307,20 @@ internal fun NativeAnonymousTopicsScreen(
             }.onSuccess { result ->
                 // 只有当前详情代际仍有效时，才合并消息并打开对应话题。
                 if (topicRequestGeneration.isCurrent(requestGeneration)) {
-                    topic = if (beforeSequence != null && topic?.summary?.id == id) {
-                        val known = topic!!.messages.map { it.id }.toSet()
-                        result.copy(messages = result.messages.filterNot { it.id in known } + topic!!.messages)
+                    val opened = topic
+                    topic = if (beforeSequence != null && opened?.summary?.id == id) {
+                        val known = opened.messages.map { it.id }.toSet()
+                        result.copy(messages = result.messages.filterNot { it.id in known } + opened.messages)
                     } else result
                 }
             }.onFailure {
-                // 旧详情失败不能覆盖当前话题的错误提示。
+                // 加载失败保留原阅读内容，并按当前目标记录独立重试入口；动作错误仍使用 detailError。
                 if (topicRequestGeneration.isCurrent(requestGeneration)) {
-                    error = it.message ?: nativePhrase("无法打开匿名话题。", "Could not open the anonymous topic.")
+                    topicLoadFailure = AnonymousTopicLoadFailure(
+                        id,
+                        beforeSequence,
+                        it.message ?: nativePhrase("无法打开匿名话题。", "Could not open the anonymous topic."),
+                    )
                 }
             }
             // 旧详情结束时不能误关闭新详情的加载状态。
@@ -290,7 +330,7 @@ internal fun NativeAnonymousTopicsScreen(
 
     // 搜索输入短暂防抖；筛选和会话变化时重新读取真实列表。
     LaunchedEffect(query, sort, visibility, manager, management, session?.accessToken) {
-        // 查询条件变化代表一组新的结果，先回到顶部，避免懒列表保留上一组结果的滚动位置。
+        // 搜索和筛选只更新列表，已选话题的读取与失败重试仍沿用原话题编号。
         topicListState.scrollToItem(0)
         delay(if (query.isBlank()) 0 else 220)
         loadTopics()
@@ -308,13 +348,12 @@ internal fun NativeAnonymousTopicsScreen(
         }
     }
 
-    // 仅详情打开时定期同步，页面销毁后由 Compose 取消轮询。
     LaunchedEffect(topic?.summary?.id, manager, management, session?.accessToken) {
         val id = topic?.summary?.id ?: return@LaunchedEffect
         while (true) {
             delay(5_000)
-            // 轮询只服务仍然打开的同一话题，关闭弹窗后不能重新发起旧详情请求。
-            if (topic?.summary?.id == id && !topicLoading) loadTopic(id)
+            // 轮询不覆盖历史加载错误，也不在保存操作提交期间读取旧的审核状态。
+            if (topic?.summary?.id == id && !saving && !topicLoading && topicLoadFailure == null) loadTopic(id)
         }
     }
 
@@ -324,7 +363,7 @@ internal fun NativeAnonymousTopicsScreen(
         titleDraft = ""
         nicknameDraft = ""
         passwordDraft = ""
-        error = null
+        createError = null
         createOpen = true
     }
 
@@ -333,7 +372,7 @@ internal fun NativeAnonymousTopicsScreen(
         // 防止重复创建和无效草稿进入网络请求。
         if (saving || titleDraft.isBlank() || nicknameDraft.isBlank() || passwordDraft.length < 6) return
         saving = true
-        error = null
+        createError = null
         // 只有服务端创建成功才绑定新身份，不能在失败时丢失用户输入。
         scope.launch {
             runCatching {
@@ -344,7 +383,7 @@ internal fun NativeAnonymousTopicsScreen(
                 items = emptyList()
                 loadTopics()
                 loadTopic(created.summary.id)
-            }.onFailure { error = it.message ?: nativePhrase("发起匿名话题失败。", "Could not create the anonymous topic.") }
+            }.onFailure { createError = it.message ?: nativePhrase("发起匿名话题失败。", "Could not create the anonymous topic.") }
             saving = false
         }
     }
@@ -355,7 +394,7 @@ internal fun NativeAnonymousTopicsScreen(
         val current = topic ?: return
         if (saving || identityPassword.length < 6) return
         saving = true
-        error = null
+        identityError = null
         // 失败将具体错误保留在身份弹窗，成功后清除本次密码草稿。
         scope.launch {
             runCatching {
@@ -373,31 +412,54 @@ internal fun NativeAnonymousTopicsScreen(
                 identityOpen = false
                 identityPassword = ""
                 identityNickname = ""
-            }.onFailure { error = it.message ?: nativePhrase("无法设置或恢复昵称。", "Could not set or restore the nickname.") }
+            }.onFailure { identityError = it.message ?: nativePhrase("无法设置或恢复昵称。", "Could not set or restore the nickname.") }
             saving = false
         }
     }
 
-    /** 发送正文及待上传附件，服务端接受后才清空输入并刷新消息。 */
+    /** 提交当前话题的发言，服务端确认后更新仍打开的详情和列表。 */
     fun sendMessage() {
-        // 空消息和重复提交不触发上传；错误时保留正文与附件以便重试。
+        // 以提交时的话题、正文和附件为准，弹窗关闭后修改的草稿不影响已经提交的请求。
         val current = topic ?: return
-        if (saving || (messageDraft.isBlank() && pendingFiles.isEmpty())) return
+        val draft = messageDraft
+        val attachments = pendingFiles
+        if (!current.summary.acceptsMessages() || saving || (draft.isBlank() && attachments.isEmpty())) return
+        val topicId = current.summary.id
+        val dismissVersion = topicDismissVersion
         saving = true
-        error = null
-        // 使用该话题的匿名凭据发言，登录账号本身不等于匿名创建者身份。
+        detailError = null
+        // 仅使用当前话题的匿名凭据，登录账号本身不代表匿名身份。
         scope.launch {
             runCatching {
-                val identity = NativeAnonymousTopicApi.readIdentity(context, current.summary.id)
                 withContext(Dispatchers.IO) {
-                    NativeAnonymousTopicApi.sendMessage(context, current.summary.id, messageDraft, identity?.identityToken, pendingFiles)
+                    val identity = NativeAnonymousTopicApi.readIdentity(context, topicId)
+                    NativeAnonymousTopicApi.sendMessage(context, topicId, draft, identity?.identityToken, attachments)
                 }
-            }.onSuccess {
-                messageDraft = ""
-                pendingFiles = emptyList()
-                loadTopic(current.summary.id)
+            }.onSuccess { sent ->
+                // 仅更新提交时的弹窗。直接使用服务端返回的消息，保留用户已经读到的历史。
+                val opened = topic?.takeIf { it.summary.id == topicId && topicDismissVersion == dismissVersion }
+                if (opened != null) {
+                    // 在途读取可能早于写入快照，避免迟到的列表窗口覆盖已确认的消息。
+                    if (topicLoading) {
+                        topicRequestGeneration.invalidate()
+                        topicLoading = false
+                    }
+                    val newCount = if (opened.messages.any { it.id == sent.id }) 0 else 1
+                    topic = opened.copy(
+                        summary = opened.summary.copy(messageCount = opened.summary.messageCount + newCount),
+                        messages = opened.messages.filterNot { it.id == sent.id } + sent,
+                    )
+                    messageDraft = ""
+                    pendingFiles = emptyList()
+                }
+                // 发言已经保存，即使用户离开详情也刷新列表中的计数和排序。
                 loadTopics()
-            }.onFailure { error = it.message ?: nativePhrase("匿名发言失败。", "Could not send the anonymous message.") }
+            }.onFailure {
+                // 写入失败时保留原稿，仅在原来的弹窗中提示。
+                if (topic?.summary?.id == topicId && topicDismissVersion == dismissVersion) {
+                    detailError = it.message ?: nativePhrase("匿名发言失败。", "Could not send the anonymous message.")
+                }
+            }
             saving = false
         }
     }
@@ -405,46 +467,62 @@ internal fun NativeAnonymousTopicsScreen(
     /** 对 message 执行 value 点赞/踩切换，以服务端计数替换同编号消息。 */
     fun react(message: NativeAnonymousTopicMessage, value: String) {
         // 服务端负责单访客反应互斥，本地不自行叠加计数。
-        error = null
+        detailError = null
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) { NativeAnonymousTopicApi.react(context, message.id, value) }
             }.onSuccess { updated ->
                 topic = topic?.copy(messages = topic!!.messages.map { if (it.id == updated.id) updated else it })
                 loadTopics()
-            }.onFailure { error = it.message ?: nativePhrase("操作失败。", "Action failed.") }
+            }.onFailure { detailError = it.message ?: nativePhrase("操作失败。", "Action failed.") }
         }
     }
 
-    /** 切换 item 的访客喜欢状态，同步列表和已打开详情的计数。 */
+    /**
+     * 切换访客喜欢状态，同步列表及已打开详情；未收到确认时先读取列表再允许切换。
+     * @param item 要切换喜欢状态的话题摘要。
+     */
     fun favorite(item: NativeAnonymousTopicSummary) {
-        // 接口确认结果后再更新，避免失败被误显示为已喜欢。
-        error = null
+        // 切换接口不幂等：请求中禁用重复点击，异常后先从服务端读取实际状态。
+        if (favoritePending || favoriteError != null) return
+        favoritePending = true
         scope.launch {
+            // 计数和状态以服务端确认值为准；排行榜则由服务端重新排序和分页。
             runCatching {
                 withContext(Dispatchers.IO) { NativeAnonymousTopicApi.favorite(context, item.id) }
             }.onSuccess { value ->
-                val next = items.map { known ->
-                    if (known.id == item.id) known.copy(favorited = value.optBoolean("favorited"), favoriteCount = value.optInt("favoriteCount", known.favoriteCount)) else known
+                val favorited = value.optBoolean("favorited")
+                val count = value.optInt("favoriteCount", item.favoriteCount)
+                items = items.map { current ->
+                    if (current.id == item.id) current.copy(favorited = favorited, favoriteCount = count) else current
                 }
-                items = next
-                if (topic?.summary?.id == item.id) topic = topic?.copy(summary = topic!!.summary.copy(favorited = value.optBoolean("favorited"), favoriteCount = value.optInt("favoriteCount", topic!!.summary.favoriteCount)))
-            }.onFailure { error = it.message ?: nativePhrase("无法更新话题喜欢状态。", "Could not update the topic favorite.") }
+                topic?.takeIf { it.summary.id == item.id }?.let { current ->
+                    topic = current.copy(summary = current.summary.copy(favorited = favorited, favoriteCount = count))
+                }
+                if (sort == "favorites" || sort == "home") loadTopics()
+            }.onFailure {
+                // 请求失败不代表服务端没写入，只发 GET 确认，避免把已生效的喜欢反向切换。
+                favoriteError = nativePhrase("无法确认喜欢状态，请刷新列表。", "Could not confirm the favorite status. Refresh the list.")
+            }
+            favoritePending = false
         }
     }
 
     /** 由创建者或当前管理入口切换话题关闭状态，不把普通登录身份当作权限。 */
     fun changeTopicStatus() {
-        // 权限取决于管理入口或该话题创建者凭据，与是否登录无关。
+        // 等待已发出的详情读取完成，再保存状态，避免旧回包恢复原来的发言权限。
         val current = topic ?: return
+        if (saving || topicLoading) return
+        // 权限取决于管理入口或该话题创建者凭据，与是否登录无关。
         val nextStatus = if (current.summary.status == "active") "closed" else "active"
         val identity = NativeAnonymousTopicApi.readIdentity(context, current.summary.id)
         if (!manager && identity?.isCreator != true) {
-            error = nativePhrase("只有话题创建者或管理员可以操作话题状态。", "Only the topic creator or an administrator can change its status.")
+            detailError = nativePhrase("只有话题创建者或管理员可以操作话题状态。", "Only the topic creator or an administrator can change its status.")
             return
         }
+        val dismissVersion = topicDismissVersion
         saving = true
-        error = null
+        detailError = null
         // 管理员走登录鉴权，创建者走话题凭据；服务端确认后保留访客收藏状态。
         scope.launch {
             runCatching {
@@ -456,47 +534,85 @@ internal fun NativeAnonymousTopicsScreen(
                     }
                 }
             }.onSuccess { updated ->
-                topic = topic?.let { currentTopic -> currentTopic.copy(summary = updated.copy(favorited = currentTopic.summary.favorited)) }
+                // 状态回包只更新发起保存时的弹窗，列表始终重新读取已保存的状态。
+                val opened = topic
+                if (opened?.summary?.id == current.summary.id && topicDismissVersion == dismissVersion) {
+                    topic = opened.copy(summary = updated.copy(favorited = opened.summary.favorited))
+                }
                 loadTopics()
-            }.onFailure { error = it.message ?: "话题状态更新失败。" }
+            }.onFailure {
+                // 用户已关闭原弹窗时，失败提示不出现在后来打开的话题。
+                if (topic?.summary?.id == current.summary.id && topicDismissVersion == dismissVersion) {
+                    detailError = it.message ?: nativePhrase("话题状态更新失败。", "Could not update the topic status.")
+                }
+            }
             saving = false
         }
     }
 
     /** 管理员切换当前话题可见性，失败保留详情和现有审核状态。 */
     fun toggleTopicHidden() {
-        // 公开模式即使有登录令牌也不能调用审核写接口。
+        // 公开模式不能调用审核接口；读取期间不能并行切换状态。
         val current = topic ?: return
         val token = session?.accessToken
-        if (!manager || token.isNullOrBlank()) return
+        if (!manager || token.isNullOrBlank() || saving || topicLoading) return
+        val dismissVersion = topicDismissVersion
         saving = true
-        error = null
+        detailError = null
         // 隐藏/恢复由服务端执行，返回后刷新列表对应的筛选范围。
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { NativeAnonymousTopicApi.updateTopic(token, current.summary.id, isHidden = !current.summary.isHidden) } }
-                .onSuccess { updated -> topic = topic?.copy(summary = updated); loadTopics() }
-                .onFailure { error = it.message ?: "话题可见性更新失败。" }
+                .onSuccess { updated ->
+                    // 只刷新发起操作的详情，列表按当前筛选读取审核结果。
+                    val opened = topic
+                    if (opened?.summary?.id == current.summary.id && topicDismissVersion == dismissVersion) {
+                        topic = opened.copy(summary = updated.copy(favorited = opened.summary.favorited))
+                    }
+                    loadTopics()
+                }
+                .onFailure {
+                    // 审核失败只显示在发起操作的弹窗。
+                    if (topic?.summary?.id == current.summary.id && topicDismissVersion == dismissVersion) {
+                        detailError = it.message ?: nativePhrase("话题可见性更新失败。", "Could not update the topic visibility.")
+                    }
+                }
             saving = false
         }
     }
 
-    /** 管理员切换 message 可见性并刷新话题列表计数，使用稳定消息编号匹配。 */
+    /**
+     * 切换当前话题中的消息可见性，成功后刷新列表计数。
+     * @param message 管理员选择隐藏或恢复的消息。
+     */
     fun toggleMessageHidden(message: NativeAnonymousTopicMessage) {
-        // 无管理员令牌时直接拒绝，不把公开身份传给管理接口。
+        // 管理请求使用当前登录令牌，已有读取或保存进行时避免提交相冲突的状态。
+        val current = topic ?: return
         val token = session?.accessToken
-        if (!manager || token.isNullOrBlank()) return
+        if (!manager || token.isNullOrBlank() || saving || topicLoading) return
+        val dismissVersion = topicDismissVersion
         saving = true
-        error = null
-        // 成功替换目标行，失败在当前详情内反馈而不是悄悄修改本地状态。
+        detailError = null
+        // 以服务端返回的消息替换目标行，保留同一弹窗中已读取的历史。
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { NativeAnonymousTopicApi.updateMessage(token, message.id, !message.isHidden) } }
-                .onSuccess { updated -> topic = topic?.copy(messages = topic!!.messages.map { if (it.id == updated.id) updated else it }); loadTopics() }
-                .onFailure { error = it.message ?: "消息可见性更新失败。" }
+                .onSuccess { updated ->
+                    val opened = topic
+                    if (opened?.summary?.id == current.summary.id && topicDismissVersion == dismissVersion) {
+                        topic = opened.copy(messages = opened.messages.map { if (it.id == updated.id) updated else it })
+                    }
+                    loadTopics()
+                }
+                .onFailure {
+                    // 关闭后重新打开的话题沿用它自己的错误反馈。
+                    if (topic?.summary?.id == current.summary.id && topicDismissVersion == dismissVersion) {
+                        detailError = it.message ?: nativePhrase("消息可见性更新失败。", "Could not update the message visibility.")
+                    }
+                }
             saving = false
         }
     }
 
-    // 列表和全部弹窗共用同一错误状态，错误必须出现在用户当前操作的最上层。
+    // 列表、创建、身份和详情分别维护错误状态，避免一个区域的失败提示串到其他弹窗。
     Scaffold(
         containerColor = Color.Transparent,
         floatingActionButton = {
@@ -555,6 +671,39 @@ internal fun NativeAnonymousTopicsScreen(
                 )
                 // 工具栏与匿名话题流直接衔接，避免分隔线把第一条内容继续向下推。
             }
+            // 喜欢结果未确认时保留原列表，只提供只读刷新入口。
+            favoriteError?.let { message ->
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("anonymous-topic-favorite-error"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(message, color = HlovetUi.secondaryAccent, fontSize = 12.sp)
+                    TextButton(
+                        onClick = { loadTopics() },
+                        enabled = !loading,
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("anonymous-topic-favorite-refresh"),
+                    ) {
+                        Text(nativePhrase("刷新列表", "Refresh list"), fontSize = 12.sp)
+                    }
+                }
+            }
+            // 初次打开失败时把重试放在滚动区外，无需返回列表顶部即可重试。
+            topicLoadFailure?.takeIf { topic == null }?.let { failure ->
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("anonymous-topic-load-error"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(failure.message, color = HlovetUi.secondaryAccent, fontSize = 12.sp)
+                    TextButton(
+                        onClick = { loadTopic(failure.id, failure.beforeSequence) },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("anonymous-topic-load-retry"),
+                    ) {
+                        Text(nativePhrase("重试打开", "Retry open"), fontSize = 12.sp)
+                    }
+                }
+            }
             LazyColumn(
                 state = topicListState,
                 modifier = Modifier.fillMaxWidth().weight(1f).testTag("anonymous-topic-list"),
@@ -567,7 +716,6 @@ internal fun NativeAnonymousTopicsScreen(
                         Text(nativePhrase("当前账号没有匿名话题管理权限。", "This account cannot manage anonymous topics."), color = HlovetUi.secondaryAccent, fontSize = 13.sp)
                     }
                 }
-                if (!error.isNullOrBlank()) item { Text(error!!, color = HlovetUi.secondaryAccent, fontSize = 12.sp) }
                 listError?.let { message ->
                     item {
                         Column(
@@ -591,7 +739,12 @@ internal fun NativeAnonymousTopicsScreen(
                 if (loading && items.isEmpty()) item { Text(nativePhrase("正在读取匿名话题…", "Loading anonymous topics..."), color = HlovetUi.muted, fontSize = 12.sp) }
                 if (!managementDenied && !loading && listError.isNullOrBlank() && items.isEmpty()) item { Text(nativePhrase("暂时没有匿名话题。发起一个让大家聊聊。", "No anonymous topics yet. Start one for the community."), color = HlovetUi.muted, fontSize = 12.sp) }
                 items(items, key = { it.id }) { item ->
-                    AnonymousTopicListRow(item = item, onOpen = { loadTopic(item.id) }, onFavorite = { favorite(item) })
+                    AnonymousTopicListRow(
+                        item = item,
+                        favoriteEnabled = !favoritePending && favoriteError == null,
+                        onOpen = { loadTopic(item.id) },
+                        onFavorite = { favorite(item) },
+                    )
                 }
                 if (loading && items.isNotEmpty()) item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -612,7 +765,14 @@ internal fun NativeAnonymousTopicsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(nativePhrase("排序方式", "Sort by"), color = HlovetUi.muted, fontSize = 12.sp)
-                    listOf("time" to nativePhrase("最近活跃", "Recently active"), "participation" to nativePhrase("参与最多", "Most participation"), "likes" to nativePhrase("点赞最多", "Most liked"), "favorites" to nativePhrase("喜欢最多", "Most favorited")).forEach { (value, label) ->
+                    // 将 PC 首页的话题推荐放在移动端匿名页的排序选项中，沿用现有底部导航。
+                    listOf(
+                        "time" to nativePhrase("最近活跃", "Recently active"),
+                        "home" to nativePhrase("综合推荐", "Recommended"),
+                        "participation" to nativePhrase("参与最多", "Most participation"),
+                        "likes" to nativePhrase("点赞最多", "Most liked"),
+                        "favorites" to nativePhrase("喜欢最多", "Most favorited"),
+                    ).forEach { (value, label) ->
                         TextButton(onClick = { sort = value; filterDialogOpen = false }, modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(label, fontSize = 13.sp)
@@ -662,8 +822,18 @@ internal fun NativeAnonymousTopicsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(titleDraft, { titleDraft = it.take(120) }, modifier = Modifier.fillMaxWidth().testTag("anonymous-topic-create-title"), singleLine = true, label = { Text(nativePhrase("话题", "Topic")) }, colors = loginFieldColors())
                     OutlinedTextField(nicknameDraft, { nicknameDraft = it.take(32) }, modifier = Modifier.fillMaxWidth().testTag("anonymous-topic-create-nickname"), singleLine = true, label = { Text(nativePhrase("昵称", "Nickname")) }, colors = loginFieldColors())
-                    OutlinedTextField(passwordDraft, { passwordDraft = it.take(128) }, modifier = Modifier.fillMaxWidth().testTag("anonymous-topic-create-password"), singleLine = true, label = { Text(nativePhrase("密码（至少 6 位，用于恢复昵称）", "Password (at least 6 characters, used to restore the nickname)")) }, colors = loginFieldColors())
-                    if (!error.isNullOrBlank()) Text(error!!, color = HlovetUi.secondaryAccent, fontSize = 12.sp, modifier = Modifier.testTag("anonymous-create-error"))
+                    // 密码用于跨设备恢复创建者身份，输入时遮蔽字符并使用密码键盘。
+                    OutlinedTextField(
+                        value = passwordDraft,
+                        onValueChange = { passwordDraft = it.take(128) },
+                        modifier = Modifier.fillMaxWidth().testTag("anonymous-topic-create-password"),
+                        singleLine = true,
+                        label = { Text(nativePhrase("密码（至少 6 位，用于恢复昵称）", "Password (at least 6 characters, used to restore the nickname)")) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        colors = loginFieldColors(),
+                    )
+                    if (!createError.isNullOrBlank()) Text(createError!!, color = HlovetUi.secondaryAccent, fontSize = 12.sp, modifier = Modifier.testTag("anonymous-create-error"))
                 }
             },
             confirmButton = { TextButton(onClick = ::createTopic, enabled = !saving && titleDraft.isNotBlank() && nicknameDraft.isNotBlank() && passwordDraft.length >= 6, modifier = Modifier.testTag("anonymous-topic-create-submit")) { Text(if (saving) nativePhrase("创建中…", "Creating...") else nativePhrase("创建并进入", "Create and open")) } },
@@ -683,8 +853,18 @@ internal fun NativeAnonymousTopicsScreen(
                         Text(nativePhrase("创建新昵称", "Create a new nickname"), fontSize = 12.sp)
                     }
                     if (identityCreate) OutlinedTextField(identityNickname, { identityNickname = it.take(32) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(nativePhrase("昵称", "Nickname")) }, colors = loginFieldColors())
-                    OutlinedTextField(identityPassword, { identityPassword = it.take(128) }, modifier = Modifier.fillMaxWidth().testTag("anonymous-identity-password"), singleLine = true, label = { Text(nativePhrase("密码", "Password")) }, colors = loginFieldColors())
-                    if (!error.isNullOrBlank()) Text(error!!, color = HlovetUi.secondaryAccent, fontSize = 12.sp, modifier = Modifier.testTag("anonymous-identity-error"))
+                    // 创建或恢复昵称共用密码字段，不在界面上显示可重复使用的原文。
+                    OutlinedTextField(
+                        value = identityPassword,
+                        onValueChange = { identityPassword = it.take(128) },
+                        modifier = Modifier.fillMaxWidth().testTag("anonymous-identity-password"),
+                        singleLine = true,
+                        label = { Text(nativePhrase("密码", "Password")) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        colors = loginFieldColors(),
+                    )
+                    if (!identityError.isNullOrBlank()) Text(identityError!!, color = HlovetUi.secondaryAccent, fontSize = 12.sp, modifier = Modifier.testTag("anonymous-identity-error"))
                 }
             },
             confirmButton = { TextButton(onClick = ::claimIdentity, enabled = !saving && identityPassword.length >= 6 && (!identityCreate || identityNickname.isNotBlank()), modifier = Modifier.testTag("anonymous-identity-submit")) { Text(if (saving) nativePhrase("处理中…", "Working...") else nativePhrase("确认", "Confirm")) } },
@@ -693,6 +873,8 @@ internal fun NativeAnonymousTopicsScreen(
     }
 
     topic?.let { selected ->
+        // 只有当前话题的失败可以在详情内重试，执行时沿用记录的请求游标。
+        val failure = topicLoadFailure?.takeIf { it.id == selected.summary.id }
         AnonymousTopicDialog(
             context = context,
             topic = selected,
@@ -701,14 +883,24 @@ internal fun NativeAnonymousTopicsScreen(
             saving = saving,
             message = messageDraft,
             pendingFiles = pendingFiles,
-            error = error,
-            onMessageChange = { messageDraft = it },
+            detailError = detailError,
+            topicLoadError = failure?.message,
+            onRetryLoad = { failure?.let { loadTopic(it.id, it.beforeSequence) } },
+            // 限制粘贴和键盘录入长度，避免客户端接收服务端会拒绝的超长正文。
+            onMessageChange = { messageDraft = it.take(ANONYMOUS_MESSAGE_MAX_LENGTH) },
             onClose = {
                 // 关闭详情立即废弃正在进行的请求，避免迟到回包重新写入已关闭的弹窗。
                 topicRequestGeneration.invalidate()
+                topicDismissVersion += 1
                 topic = null
                 topicLoading = false
                 identityOpen = false
+                identityError = null
+                detailError = null
+                topicLoadFailure = null
+                messageDraft = ""
+                identityNickname = ""
+                identityPassword = ""
                 pendingFiles = emptyList()
             },
             onLoadOlder = { selected.messages.firstOrNull()?.sequence?.let { loadTopic(selected.summary.id, it) } },
@@ -717,7 +909,7 @@ internal fun NativeAnonymousTopicsScreen(
                 identityCreate = false
                 identityNickname = identity?.nickname.orEmpty()
                 identityPassword = ""
-                error = null
+                identityError = null
                 identityOpen = true
             },
             onPickFiles = { filePicker.launch(arrayOf("image/*", "video/*", "audio/*", "text/*", "application/*")) },
@@ -731,10 +923,17 @@ internal fun NativeAnonymousTopicsScreen(
     }
 }
 
-/** 展示匿名话题列表行及 PC 端一致的赞同、反对摘要；点击主体打开详情。 */
+/**
+ * 展示匿名话题列表行和赞同、反对摘要。
+ * @param item 当前页面的服务端话题摘要。
+ * @param favoriteEnabled 是否允许切换喜欢，禁用不影响打开详情。
+ * @param onOpen 点击话题主体时读取详情。
+ * @param onFavorite 点击喜欢时切换当前项。
+ */
 @Composable
 private fun AnonymousTopicListRow(
     item: NativeAnonymousTopicSummary,
+    favoriteEnabled: Boolean,
     onOpen: () -> Unit,
     onFavorite: () -> Unit,
 ) {
@@ -779,7 +978,8 @@ private fun AnonymousTopicListRow(
                     }
                 }
             }
-            IconButton(onClick = onFavorite, modifier = Modifier.size(30.dp).testTag("anonymous-topic-favorite-${item.id}")) {
+            // 切换中或等待确认时禁用喜欢，避免连续提交反向操作。
+            IconButton(onClick = onFavorite, enabled = favoriteEnabled, modifier = Modifier.size(30.dp).testTag("anonymous-topic-favorite-${item.id}")) {
                 Icon(if (item.favorited) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, contentDescription = if (item.favorited) nativePhrase("取消喜欢", "Unfavorite") else nativePhrase("喜欢话题", "Favorite topic"), tint = if (item.favorited) HlovetUi.secondaryAccent else HlovetUi.muted, modifier = Modifier.size(18.dp))
             }
             Text("${item.favoriteCount}", color = HlovetUi.muted, fontSize = 10.sp)
@@ -788,6 +988,30 @@ private fun AnonymousTopicListRow(
     }
 }
 
+/**
+ * 展示匿名话题详情、发言草稿和审核操作；详情读取失败有独立的重试入口。
+ * @param context 用于读取该话题的本地匿名身份。
+ * @param topic 已加载的详情及当前消息窗口。
+ * @param manager 当前入口是否允许审核。
+ * @param loading 是否正在读取详情或更早消息。
+ * @param saving 是否正在保存发言或审核变更。
+ * @param message 尚未发送的发言正文。
+ * @param pendingFiles 尚未发送的附件。
+ * @param detailError 发言、附件或审核错误；为空时不显示。
+ * @param topicLoadError 详情读取错误；为空时不显示重试。
+ * @param onRetryLoad 按原话题和游标重新读取。
+ * @param onMessageChange 更新发言草稿。
+ * @param onClose 关闭弹窗并废弃当前读取请求。
+ * @param onLoadOlder 读取当前消息窗口之前的历史。
+ * @param onOpenIdentity 打开昵称设置或恢复表单。
+ * @param onPickFiles 打开系统附件选择器。
+ * @param onRemoveFile 从草稿移除指定附件。
+ * @param onSend 提交当前发言及附件。
+ * @param onReact 对指定发言点赞或点踩。
+ * @param onToggleMessageHidden 隐藏或恢复指定发言。
+ * @param onToggleTopicHidden 隐藏或恢复当前话题。
+ * @param onChangeTopicStatus 关闭或重新开放当前话题。
+ */
 @Composable
 private fun AnonymousTopicDialog(
     context: Context,
@@ -797,7 +1021,9 @@ private fun AnonymousTopicDialog(
     saving: Boolean,
     message: String,
     pendingFiles: List<NativeUploadFile>,
-    error: String?,
+    detailError: String?,
+    topicLoadError: String?,
+    onRetryLoad: () -> Unit,
     onMessageChange: (String) -> Unit,
     onClose: () -> Unit,
     onLoadOlder: () -> Unit,
@@ -810,7 +1036,15 @@ private fun AnonymousTopicDialog(
     onToggleTopicHidden: () -> Unit,
     onChangeTopicStatus: () -> Unit,
 ) {
+    // 匿名昵称按话题读取，管理角色和创建者权限决定头部操作是否可见。
     val identity = NativeAnonymousTopicApi.readIdentity(context, topic.summary.id)
+    // 已关闭或隐藏时保留草稿，恢复开放后才允许继续编辑和发送。
+    val canCompose = topic.summary.acceptsMessages()
+    val composerLabel = when {
+        topic.summary.isHidden -> nativePhrase("已隐藏", "Hidden")
+        !canCompose -> nativePhrase("已关闭", "Closed")
+        else -> nativePhrase("说点什么", "Say something")
+    }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(modifier = Modifier.fillMaxWidth(.94f).heightIn(min = 420.dp, max = 730.dp).testTag("anonymous-topic-dialog-${topic.summary.id}"), shape = HlovetUi.cardShape, color = HlovetUi.glassFallback) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -821,7 +1055,7 @@ private fun AnonymousTopicDialog(
                         Text(topic.summary.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(
                             buildString {
-                        if (identity != null) append(nativePhrase("昵称：${identity.nickname} · ", "Nickname: ${identity.nickname} · "))
+                                if (identity != null) append(nativePhrase("昵称：${identity.nickname} · ", "Nickname: ${identity.nickname} · "))
                                 append(if (topic.summary.isHidden) nativePhrase("已隐藏", "Hidden") else if (topic.summary.status == "closed") nativePhrase("已关闭", "Closed") else nativePhrase("${topic.summary.messageCount} 条发言", "${topic.summary.messageCount} messages"))
                             },
                             color = HlovetUi.muted,
@@ -829,41 +1063,74 @@ private fun AnonymousTopicDialog(
                         )
                     }
                     if (manager) {
-                        IconButton(onClick = onToggleTopicHidden, enabled = !saving, modifier = Modifier.size(32.dp)) { Icon(if (topic.summary.isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = if (topic.summary.isHidden) nativePhrase("恢复话题", "Restore topic") else nativePhrase("隐藏话题", "Hide topic"), modifier = Modifier.size(17.dp)) }
+                        IconButton(onClick = onToggleTopicHidden, enabled = !saving && !loading, modifier = Modifier.size(32.dp)) { Icon(if (topic.summary.isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = if (topic.summary.isHidden) nativePhrase("恢复话题", "Restore topic") else nativePhrase("隐藏话题", "Hide topic"), modifier = Modifier.size(17.dp)) }
                     }
                     if (manager || identity?.isCreator == true) {
-                        IconButton(onClick = onChangeTopicStatus, enabled = !saving, modifier = Modifier.size(32.dp).testTag("anonymous-topic-status")) { Icon(if (topic.summary.status == "active") Icons.Filled.Lock else Icons.Filled.LockOpen, contentDescription = if (topic.summary.status == "active") nativePhrase("关闭话题", "Close topic") else nativePhrase("重新开放话题", "Reopen topic"), modifier = Modifier.size(17.dp)) }
+                        IconButton(onClick = onChangeTopicStatus, enabled = !saving && !loading, modifier = Modifier.size(32.dp).testTag("anonymous-topic-status")) { Icon(if (topic.summary.status == "active") Icons.Filled.Lock else Icons.Filled.LockOpen, contentDescription = if (topic.summary.status == "active") nativePhrase("关闭话题", "Close topic") else nativePhrase("重新开放话题", "Reopen topic"), modifier = Modifier.size(17.dp)) }
                     }
                     IconButton(onClick = onClose, modifier = Modifier.size(32.dp).testTag("anonymous-topic-close")) { Icon(Icons.Filled.Close, contentDescription = nativePhrase("关闭", "Close"), modifier = Modifier.size(18.dp)) }
                 }
-                if (!error.isNullOrBlank()) {
-                    Text(error!!, color = HlovetUi.secondaryAccent, fontSize = 12.sp, modifier = Modifier.testTag("anonymous-topic-error"))
-                }
-                if (identity == null) {
-                    TextButton(onClick = onOpenIdentity, modifier = Modifier.testTag("anonymous-topic-identity-open"), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                        Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(nativePhrase("获取昵称后可在其他设备恢复", "Restore this nickname on another device"), fontSize = 11.sp)
-                    }
-                }
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    if (topic.hasMore) TextButton(onClick = onLoadOlder, enabled = !loading) { Text(if (loading) nativePhrase("读取中…", "Loading...") else nativePhrase("加载更早消息", "Load earlier messages"), fontSize = 11.sp) }
-                    if (topic.messages.isEmpty()) Text(nativePhrase("还没有匿名发言。", "No anonymous messages yet."), color = HlovetUi.muted, fontSize = 12.sp)
-                    topic.messages.forEach { item ->
-                        AnonymousMessageRow(item, manager, onReact, onToggleMessageHidden)
-                    }
-                }
-                if (pendingFiles.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        pendingFiles.forEach { file ->
-                            FilterChip(selected = true, onClick = { onRemoveFile(file) }, label = { Text(file.name, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }, leadingIcon = { Icon(Icons.Filled.Close, contentDescription = nativePhrase("移除附件", "Remove attachment"), modifier = Modifier.size(13.dp)) }, border = null)
+                // 读取错误与写操作错误分开，重试不清空草稿或已显示的消息。
+                topicLoadError?.let { loadError ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth().testTag("anonymous-topic-detail-load-error"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(loadError, color = HlovetUi.secondaryAccent, fontSize = 12.sp)
+                        TextButton(
+                            onClick = onRetryLoad,
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                            enabled = !loading && !saving,
+                            modifier = Modifier.testTag("anonymous-topic-detail-load-retry"),
+                        ) {
+                            Text(nativePhrase("重试加载", "Retry load"), fontSize = 12.sp)
                         }
                     }
                 }
+                if (!detailError.isNullOrBlank()) {
+                    Text(detailError, color = HlovetUi.secondaryAccent, fontSize = 12.sp, modifier = Modifier.testTag("anonymous-topic-error"))
+                }
+                // 与 PC 一致，已绑定昵称也能打开表单恢复其他身份，不会先清除当前身份。
+                TextButton(onClick = onOpenIdentity, modifier = Modifier.testTag("anonymous-topic-identity-open"), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                    Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (identity == null) nativePhrase("获取昵称后可在其他设备恢复", "Restore this nickname on another device")
+                        else nativePhrase("获取或创建昵称", "Restore or create nickname"),
+                        fontSize = 11.sp,
+                    )
+                }
+                // 消息窗口独立滚动，读取更早内容时不遮住底部输入区。
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    if (topic.hasMore) TextButton(onClick = onLoadOlder, enabled = !loading && !saving) { Text(if (loading) nativePhrase("读取中…", "Loading...") else nativePhrase("加载更早消息", "Load earlier messages"), fontSize = 11.sp) }
+                    if (topic.messages.isEmpty()) Text(nativePhrase("还没有匿名发言。", "No anonymous messages yet."), color = HlovetUi.muted, fontSize = 12.sp)
+                    topic.messages.forEach { item ->
+                        key(item.id) {
+                            // 历史消息插入或审核状态更新时，附件播放器与对应消息保持绑定。
+                            AnonymousMessageRow(
+                                message = item,
+                                manager = manager,
+                                moderationEnabled = !saving && !loading,
+                                showAttachments = !topic.summary.isHidden && !item.isHidden,
+                                onReact = onReact,
+                                onToggleHidden = onToggleMessageHidden,
+                            )
+                        }
+                    }
+                }
+                // 附件仍属发言草稿，话题允许编辑时才可单独移除。
+                if (pendingFiles.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        pendingFiles.forEach { file ->
+                            FilterChip(selected = true, enabled = canCompose && !saving, onClick = { onRemoveFile(file) }, label = { Text(file.name, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }, leadingIcon = { Icon(Icons.Filled.Close, contentDescription = nativePhrase("移除附件", "Remove attachment"), modifier = Modifier.size(13.dp)) }, border = null)
+                        }
+                    }
+                }
+                // 关闭或隐藏是只读状态，三个提交入口一起禁用并在输入区显示原因。
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    IconButton(onClick = onPickFiles, enabled = !saving, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.AttachFile, contentDescription = nativePhrase("添加附件", "Add attachment"), tint = HlovetUi.muted) }
-                    OutlinedTextField(value = message, onValueChange = onMessageChange, modifier = Modifier.weight(1f).testTag("anonymous-topic-message-input"), minLines = 1, maxLines = 4, label = { Text(nativePhrase("说点什么", "Say something"), fontSize = 11.sp) }, colors = loginFieldColors())
-                    IconButton(onClick = onSend, enabled = !saving && (message.isNotBlank() || pendingFiles.isNotEmpty()), modifier = Modifier.size(40.dp).testTag("anonymous-topic-send")) { Icon(if (saving) Icons.Filled.Done else Icons.Filled.Send, contentDescription = nativePhrase("发送", "Send"), tint = HlovetUi.accent) }
+                    IconButton(onClick = onPickFiles, enabled = canCompose && !saving, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.AttachFile, contentDescription = nativePhrase("添加附件", "Add attachment"), tint = HlovetUi.muted) }
+                    OutlinedTextField(value = message, onValueChange = onMessageChange, enabled = canCompose && !saving, modifier = Modifier.weight(1f).testTag("anonymous-topic-message-input"), minLines = 1, maxLines = 4, label = { Text(composerLabel, fontSize = 11.sp) }, colors = loginFieldColors())
+                    IconButton(onClick = onSend, enabled = canCompose && !saving && (message.isNotBlank() || pendingFiles.isNotEmpty()), modifier = Modifier.size(40.dp).testTag("anonymous-topic-send")) { Icon(if (saving) Icons.Filled.Done else Icons.Filled.Send, contentDescription = nativePhrase("发送", "Send"), tint = HlovetUi.accent) }
                 }
             }
         }
@@ -874,6 +1141,8 @@ private fun AnonymousTopicDialog(
  * 展示匿名消息及管理状态；隐藏消息仅管理员可查看正文和附件，互动计数只读。
  * @param message 当前消息及审核可见性、正文、附件和互动计数。
  * @param manager 当前入口是否具备管理员审核权限。
+ * @param moderationEnabled 当前详情是否可以提交消息审核。
+ * @param showAttachments 话题和消息都可见时才为 true，与服务端附件下载范围一致。
  * @param onReact 提交点赞或点踩操作。
  * @param onToggleHidden 切换消息隐藏状态。
  */
@@ -881,9 +1150,12 @@ private fun AnonymousTopicDialog(
 private fun AnonymousMessageRow(
     message: NativeAnonymousTopicMessage,
     manager: Boolean,
+    moderationEnabled: Boolean,
+    showAttachments: Boolean,
     onReact: (NativeAnonymousTopicMessage, String) -> Unit,
     onToggleHidden: (NativeAnonymousTopicMessage) -> Unit,
 ) {
+    // 账号无关的公开附件沿用公共缓存范围，始终按当前消息可见性挂载。
     GlassCard(modifier = Modifier.fillMaxWidth().testTag("anonymous-message-${message.id}"), shape = HlovetUi.rowShape) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -892,13 +1164,18 @@ private fun AnonymousMessageRow(
                 Text(message.nickname ?: nativePhrase("匿名用户", "Anonymous user"), color = HlovetUi.muted, fontSize = 10.sp)
                 Spacer(Modifier.weight(1f))
                 Text(formatAnonymousTime(message.createdAt), color = HlovetUi.muted, fontSize = 9.sp)
-                if (manager) IconButton(onClick = { onToggleHidden(message) }, modifier = Modifier.size(25.dp)) { Icon(if (message.isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = if (message.isHidden) nativePhrase("恢复消息", "Restore message") else nativePhrase("隐藏消息", "Hide message"), modifier = Modifier.size(14.dp)) }
+                if (manager) IconButton(onClick = { onToggleHidden(message) }, enabled = moderationEnabled, modifier = Modifier.size(25.dp)) { Icon(if (message.isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = if (message.isHidden) nativePhrase("恢复消息", "Restore message") else nativePhrase("隐藏消息", "Hide message"), modifier = Modifier.size(14.dp)) }
             }
             if (message.isHidden && !manager) {
                 // 普通用户不能看到被审核隐藏的正文和附件，只保留状态提示。
                 Text(nativePhrase("此消息已隐藏", "This message is hidden"), color = HlovetUi.secondaryAccent, fontSize = 11.sp)
             } else {
-                // 管理员需要继续核对隐藏内容；正文样式与 PC 端保持弱化和删除线。
+                // 管理员可核对隐藏正文。附件仍遵循公开下载权限，隐藏后停止预览并卸载播放器。
+                if (showAttachments) {
+                    message.attachments.forEach { attachment ->
+                        key(attachment.id) { AnonymousAttachmentRow(attachment) }
+                    }
+                }
                 if (message.body.isNotBlank()) Text(
                     message.body,
                     color = if (message.isHidden) HlovetUi.muted else Color.Unspecified,
@@ -906,7 +1183,6 @@ private fun AnonymousMessageRow(
                     lineHeight = 18.sp,
                     textDecoration = if (message.isHidden) TextDecoration.LineThrough else TextDecoration.None,
                 )
-                message.attachments.forEach { attachment -> AnonymousAttachmentRow(attachment) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 // 隐藏消息保留计数但禁止互动，避免审核内容仍被普通操作修改。
@@ -917,21 +1193,16 @@ private fun AnonymousMessageRow(
     }
 }
 
+/** 展示匿名发言的 attachment，图片可预览，音视频和普通文件复用原生媒体操作。 */
 @Composable
 private fun AnonymousAttachmentRow(attachment: NativeArticleAttachment) {
-    val context = LocalContext.current
-    Row(
-        Modifier.fillMaxWidth().clickable {
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(nativeMediaUrl(attachment.downloadUrl))))
-            }.onFailure { if (it is ActivityNotFoundException) Unit }
-        }.padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Filled.AttachFile, contentDescription = null, tint = HlovetUi.accent, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(attachment.originalName, color = HlovetUi.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Text(formatAnonymousBytes(attachment.sizeBytes), color = HlovetUi.muted, fontSize = 9.sp)
+    // 匿名附件使用公开下载路径，不能把会话令牌传给附件接口。
+    val preview = remember(attachment) { attachment.toChatAttachmentPreview() }
+    var imageOpen by remember { mutableStateOf(false) }
+    NativeChatAttachmentItem(preview, accessToken = null, cacheOwner = NativeOfflineOwner.PUBLIC, onPreview = { imageOpen = true })
+    // 图片预览与当前附件行共存，消息或话题隐藏后随行一起关闭。
+    if (imageOpen) {
+        NativeChatImagePreviewDialog(preview, accessToken = null, cacheOwner = NativeOfflineOwner.PUBLIC, onDismiss = { imageOpen = false })
     }
 }
 
@@ -939,11 +1210,5 @@ private fun formatAnonymousTime(value: String): String = runCatching {
     val parsed = java.time.Instant.parse(value)
     SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date.from(parsed))
 }.getOrElse { value.take(16).replace('T', ' ') }
-
-private fun formatAnonymousBytes(value: Long): String = when {
-    value >= 1024 * 1024 -> "${value / (1024 * 1024)} MB"
-    value >= 1024 -> "${value / 1024} KB"
-    else -> "$value B"
-}
 
 private fun Boolean?.orFalse(): Boolean = this == true

@@ -6028,17 +6028,21 @@ private fun ArticleCommentRow(
     }
 }
 
-private fun NativeArticleAttachment.toChatAttachmentPreview(): NativeChatAttachmentPreview = NativeChatAttachmentPreview(
-    id = id,
-    conversationId = 0,
-    kind = kind,
-    name = originalName,
-    mimeType = mimeType,
-    sizeBytes = sizeBytes,
-    downloadUrl = downloadUrl,
-    thumbnailUrl = thumbnailUrl,
-    createdAt = "",
-)
+/** 将文章评论或匿名话题的附件映射为共享媒体组件所需的数据，保留服务端地址。 */
+internal fun NativeArticleAttachment.toChatAttachmentPreview(): NativeChatAttachmentPreview {
+    // 内容附件没有会话归属，预览器按调用方传入的凭据和缓存范围读取。
+    return NativeChatAttachmentPreview(
+        id = id,
+        conversationId = 0,
+        kind = kind,
+        name = originalName,
+        mimeType = mimeType,
+        sizeBytes = sizeBytes,
+        downloadUrl = downloadUrl,
+        thumbnailUrl = thumbnailUrl,
+        createdAt = "",
+    )
+}
 
 /** 显示专题或合集详情；offlineOnly 为 true 时只使用传入的本地快照。 */
 @Composable
