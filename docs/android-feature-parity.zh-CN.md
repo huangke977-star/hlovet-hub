@@ -18,6 +18,12 @@
 - 匿名发现专项设备测试 `NativeDiscoverAnonymousLayoutDeviceTest` 已完成 `10/10`，失败 `0`、错误 `0`、跳过 `0`。真实生产匿名生命周期测试 `NativeProductionAnonymousTopicDeviceTest` 已完成 `1/1`，覆盖创建、发言、PNG 附件、密码恢复创建者身份、关闭、重新开放和再次关闭；生产测试数据按约定保留，证据文件为 `apps/android/tmp-production-anonymous-lifecycle-20261126-051134.xml`。
 - 设备报告为上述修订前的证据。搜索发生在重试前和重试中的新增断言，以及关闭后写回的状态保护，仍需在新构建上复验。
 
+## 当前设备与生产复验（2026-12-01）
+
+- 提交 `42a8444` 已通过 Debug APK、AndroidTest APK 和 JVM 测试。Android 15 的 JUnit 报告为回环 `10/10`、生产匿名 `1/1`，均无失败、错误或跳过。回环覆盖筛选与详情重试并发、关闭后的回包处理和只读状态。生产场景从 Android 页面创建话题、发言、恢复身份、关闭和重开，PNG 由生产 multipart API 上传后在 Android 查看。[构建和设备报告](https://github.com/huangke977-star/hlovet-hub/actions/runs/46602788575)
+- 提交 `824fa0f` 改为让生产场景从真实系统选择器选取 PNG，经 Android 发言区提交，检查生产附件元数据、原图解码后的显示和点赞计数。附件选择和读取结果绑定发起操作的弹窗，同一话题关闭后再打开会获得新的草稿。
+- 发布计划专项已接入生产模式，待设备登录普通测试账号后运行。它通过独立私有文章验证保存、重开回显、清除计划及服务端自然发布和下线。生产运行传入 instrumentation 参数 `productionArticleScheduleCase` 和 `productionArticleScheduleUserId`，其中场景编号为 8 至 16 位字母、数字或短横线，用户编号与设备上已登录的测试用户一致。生产社交与后台写入，以及 Google、Passkey、FCM、WebRTC、OSS/R2 和外部 AI/媒体仍待真实验收。
+
 ## 当前状态复核（2026-11-18，服务器可达性与内存门禁）
 
 - 本轮再次执行路由/API 静态对齐审计：PC 用户路由 `70/70`、后台入口 `24/24`、API 模块 `27/27`，确认缺失候选仍为 `0`。该结果只证明源码入口和接口覆盖关系，不替代真实服务器、账号、设备或外部供应商验收。

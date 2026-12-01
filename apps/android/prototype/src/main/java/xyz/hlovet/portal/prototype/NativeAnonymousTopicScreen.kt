@@ -109,6 +109,9 @@ internal fun nativeAnonymousTopicAccess(management: Boolean, isAdministrator: Bo
 /** 记录一次详情读取失败，重试时沿用同一话题和历史消息游标。 */
 private data class AnonymousTopicLoadFailure(val id: Int, val beforeSequence: Int?, val message: String)
 
+/** 绑定系统附件选择与发起的话题草稿，同一话题重开后使用新的关闭版本。 */
+private data class AnonymousTopicFilePickerOrigin(val topicId: Int, val dismissVersion: Int)
+
 // 与 PC 发言输入区及创建消息接口的正文上限一致。
 private const val ANONYMOUS_MESSAGE_MAX_LENGTH = 2_000
 
@@ -169,6 +172,8 @@ internal fun NativeAnonymousTopicsScreen(
     var identityPassword by remember { mutableStateOf("") }
     var messageDraft by remember { mutableStateOf("") }
     var pendingFiles by remember { mutableStateOf<List<NativeUploadFile>>(emptyList()) }
+    // 记录打开选择器时的话题与弹窗版本，返回结果只能交给原来的草稿。
+    var filePickerOrigin by remember { mutableStateOf<AnonymousTopicFilePickerOrigin?>(null) }
     var filterDialogOpen by remember { mutableStateOf(false) }
     val topicListState = rememberLazyListState()
     val listRequestGeneration = remember { NativeRequestGeneration() }
@@ -176,8 +181,12 @@ internal fun NativeAnonymousTopicsScreen(
 
     // 系统选择器返回时重新核对话题状态，再校验附件限制；拒绝时保留已有草稿。
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val origin = filePickerOrigin
+        filePickerOrigin = null
         val selected = topic?.summary ?: return@rememberLauncherForActivityResult
-        if (uris.isEmpty() || saving || !selected.acceptsMessages()) return@rememberLauncherForActivityResult
+        if (origin == null || origin.topicId != selected.id || origin.dismissVersion != topicDismissVersion ||
+            uris.isEmpty() || saving || !selected.acceptsMessages()
+        ) return@rememberLauncherForActivityResult
         if (nativeAttachmentSelectionExceedsLimit(pendingFiles.size, uris.size)) {
             detailError = nativePhrase(
                 "一条匿名发言最多包含 $NATIVE_CHAT_MAX_ATTACHMENTS 个附件。",
@@ -191,9 +200,11 @@ internal fun NativeAnonymousTopicsScreen(
                     uris.map { uri -> readNativeChatUploadFile(context, uri) }
                 }
             }.onSuccess { files ->
-                // 文件读取期间可能刷新话题状态或退出弹窗，不把新附件加到不可发言的草稿。
+                // 读取完成时仍需确认原弹窗在场且允许发言，重新打开同一话题属于新草稿。
                 val current = topic?.summary
-                if (current?.id != selected.id || saving || !current.acceptsMessages()) return@onSuccess
+                if (current?.id != origin.topicId || origin.dismissVersion != topicDismissVersion ||
+                    saving || !current.acceptsMessages()
+                ) return@onSuccess
                 if (nativeAttachmentSelectionExceedsLimit(pendingFiles.size, files.size)) {
                     detailError = nativePhrase(
                         "一条匿名发言最多包含 $NATIVE_CHAT_MAX_ATTACHMENTS 个附件。",
@@ -205,8 +216,8 @@ internal fun NativeAnonymousTopicsScreen(
                     pendingFiles += files
                 }
             }.onFailure {
-                // 只向发起选择的详情报告文件读取失败。
-                if (topic?.summary?.id == selected.id) {
+                // 读取失败也只显示在发起选择的弹窗里。
+                if (topic?.summary?.id == origin.topicId && origin.dismissVersion == topicDismissVersion) {
                     detailError = it.message ?: nativePhrase("附件读取失败。", "Could not read the attachment.")
                 }
             }
@@ -912,7 +923,11 @@ internal fun NativeAnonymousTopicsScreen(
                 identityError = null
                 identityOpen = true
             },
-            onPickFiles = { filePicker.launch(arrayOf("image/*", "video/*", "audio/*", "text/*", "application/*")) },
+            onPickFiles = {
+                // 系统窗口与附件读取均是异步操作，打开前先把结果归属绑定到当前草稿。
+                filePickerOrigin = AnonymousTopicFilePickerOrigin(selected.summary.id, topicDismissVersion)
+                filePicker.launch(arrayOf("image/*", "video/*", "audio/*", "text/*", "application/*"))
+            },
             onRemoveFile = { file -> pendingFiles = pendingFiles - file },
             onSend = ::sendMessage,
             onReact = { message, value -> react(message, value) },

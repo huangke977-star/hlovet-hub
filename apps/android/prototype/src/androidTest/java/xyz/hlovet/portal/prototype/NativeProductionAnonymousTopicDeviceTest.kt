@@ -102,14 +102,21 @@ class NativeProductionAnonymousTopicDeviceTest {
             }
             assertTrue(NativeAnonymousTopicApi.readIdentity(context, id)?.isCreator == true)
 
-            // 长按进入系统文件选择器的多选模式，确认后由应用发送本次生成的 PNG。
+            // 系统最近文件会聚合多个来源，直接到 Downloads 选取这次生成的 PNG。
             val name = "android-qa-$caseId.png"
             createImageInDownloads(context, name)
             val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-            val pickerPackage = "com.google.android.documentsui"
+            val pickerPackage = Pattern.compile("com\\.(?:google\\.)?android\\.documentsui")
             tap("anonymous-topic-pick-files")
+            val roots = By.pkg(pickerPackage).desc(Pattern.compile("Show roots|显示根目录"))
+            checkNotNull(device.wait(Until.findObject(roots), 15_000)) {
+                "DocumentsUI source drawer did not open: ${device.currentPackageName}"
+            }.click()
+            val downloads = By.pkg(pickerPackage).text(Pattern.compile("Downloads|下载"))
+            checkNotNull(device.wait(Until.findObject(downloads), 10_000)) { "Downloads source did not appear in DocumentsUI" }.click()
             val document = By.pkg(pickerPackage).text(name)
             checkNotNull(device.wait(Until.findObject(document), 20_000)) { "Downloads image did not appear in DocumentsUI" }.longClick()
+            // 长按进入多选模式，从系统确认入口把 URI 交回 Android 发言区。
             val confirm = By.pkg(pickerPackage).res(Pattern.compile(".*/action_menu_(select|open)"))
             checkNotNull(device.wait(Until.findObject(confirm), 10_000)) { "DocumentsUI did not expose its selection action" }.click()
             waitFor(hasText(name))

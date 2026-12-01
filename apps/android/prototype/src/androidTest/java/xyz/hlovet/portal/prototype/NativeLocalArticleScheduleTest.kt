@@ -27,12 +27,17 @@ import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 
-/** 在真实本地 MainActivity 中保存、重开、取消文章计划，并等待自然发布/下线；保留全部业务记录。 */
+/** 通过 MainActivity 验收文章计划的保存、重开、取消和自然发布下线；线上仅操作专用账号的新建私有文章。 */
 @RunWith(AndroidJUnit4::class)
 class NativeLocalArticleScheduleTest {
-    @get:Rule(order = 0) val network = NativeLoopbackNetworkRule()
+    private val localBackend = BuildConfig.API_BASE_URL == "http://127.0.0.1:3001" && BuildConfig.PORTAL_BASE_URL == "http://127.0.0.1:3000"
+    private val productionBackend = BuildConfig.API_BASE_URL == "https://5200918.xyz/api" && BuildConfig.PORTAL_BASE_URL == "https://5200918.xyz"
+    private val productionCase = InstrumentationRegistry.getArguments().getString("productionArticleScheduleCase").orEmpty()
+    // 回环验证沿用本地直连规则，生产验证使用设备原有网络设置。
+    @get:Rule(order = 0) val network: TestRule = if (localBackend) NativeLoopbackNetworkRule() else TestRule { base, _ -> base }
     @get:Rule(order = 1) val compose = createEmptyComposeRule()
     /** 仅访问当前原生应用的私有会话与证据目录。 */
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -40,30 +45,41 @@ class NativeLocalArticleScheduleTest {
     private var session: NativeSession? = null
     private var oldLocale: String? = null
     private var articleId = 0
-    private val marker = "native_article_schedule_20261019_" + UUID.randomUUID().toString().take(8)
+    private val marker = (if (productionBackend && productionCase.matches(Regex("[A-Za-z0-9-]{8,16}"))) {
+        "Android QA schedule $productionCase-"
+    } else {
+        "native_article_schedule_20261019_"
+    }) + UUID.randomUUID().toString().take(8)
     private val checks = JSONArray()
     private val report = JSONObject().put("origin", BuildConfig.API_BASE_URL).put("testDataRemoved", false)
         .put("evidencePrefix", marker).put("naturalSchedulerTested", false)
 
-    /** 限定本地 API 与既有普通读者会话，不读取超级管理员授权或改变站点策略。 */
+    /** 本地复用或注册普通读者，生产复用调用者明确指定的设备会话。 */
     @Before fun prepare() {
-        // 来源检查早于任何写入，生产或设备内隔离来源不允许执行真实专项。
-        assumeTrue(BuildConfig.API_BASE_URL == "http://127.0.0.1:3001" && BuildConfig.PORTAL_BASE_URL == "http://127.0.0.1:3000")
-        // 只有本地注册策略允许且不要求外部验证时，失效会话才可以由正常注册流程补充测试夹具。
-        val policy = NativeAuthApi.registrationPolicy()
-        assumeTrue("Requires local registration without external verification", policy.registrationOpen && !policy.emailVerificationEnabled && !policy.turnstileEnabled)
+        // 生产必须显式指定场景编号和预期账号，普通回归不会在生产写入。
+        assumeTrue(localBackend || productionBackend && productionCase.matches(Regex("[A-Za-z0-9-]{8,16}")))
         val saved = NativeSessionStore.load(context)
-        // 优先复用当前设备的普通读者会话；令牌失效或没有会话时，通过产品注册接口创建独立夹具。
-        val refreshed = saved
-            ?.takeIf { !it.isAdministrator && !it.isSuperAdmin }
-            ?.let { current -> runCatching { runBlocking { NativeSessionCoordinator.refresh(context, current) } }.getOrNull() }
-        session = refreshed ?: registerReaderFixture()
+        val reader = if (productionBackend) {
+            val expectedUserId = InstrumentationRegistry.getArguments().getString("productionArticleScheduleUserId")?.toIntOrNull()
+            check(saved != null && saved.userId == expectedUserId && !saved.isAdministrator && !saved.isSuperAdmin) {
+                "Production schedule verification requires the requested non-admin QA account signed in on this device"
+            }
+            runBlocking { NativeSessionCoordinator.refresh(context, saved) }.also { check(it.userId == expectedUserId) }
+        } else {
+            // 本地允许普通注册时才可补充失效会话，生产登录和注册策略始终由应用的真实入口处理。
+            val policy = NativeAuthApi.registrationPolicy()
+            assumeTrue("Requires local registration without external verification", policy.registrationOpen && !policy.emailVerificationEnabled && !policy.turnstileEnabled)
+            saved?.takeIf { !it.isAdministrator && !it.isSuperAdmin }
+                ?.let { current -> runCatching { runBlocking { NativeSessionCoordinator.refresh(context, current) } }.getOrNull() }
+                ?: registerReaderFixture()
+        }
         // 刷新或注册后再次确认权限边界，测试文章不能由管理员账号创建。
-        assumeTrue("Requires a retained non-admin reader session after refresh or registration", !requireNotNull(session).isAdministrator && !requireNotNull(session).isSuperAdmin)
-        check(NativeSessionStore.save(context, requireNotNull(session)))
+        check(!reader.isAdministrator && !reader.isSuperAdmin)
+        check(NativeSessionStore.save(context, reader))
+        session = reader
         oldLocale = NativeI18n.locale
         InstrumentationRegistry.getInstrumentation().runOnMainSync { NativeI18n.applyLocale("zh-CN") }
-        report.put("readerId", requireNotNull(session).userId).put("serverClockModified", false).put("lifecycleInvokedManually", false)
+        report.put("readerId", reader.userId).put("serverClockModified", false).put("lifecycleInvokedManually", false)
     }
 
     /** 即使失败也保存现场和部分检查点，恢复原读者，不清理文章、通知或本地证据。 */
