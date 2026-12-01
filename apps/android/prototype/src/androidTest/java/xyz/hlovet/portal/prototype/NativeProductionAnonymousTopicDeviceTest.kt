@@ -1,14 +1,18 @@
 package xyz.hlovet.portal.prototype
 
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -22,9 +26,12 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import java.io.ByteArrayOutputStream
 import java.util.UUID
+import java.util.regex.Pattern
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -95,24 +102,34 @@ class NativeProductionAnonymousTopicDeviceTest {
             }
             assertTrue(NativeAnonymousTopicApi.readIdentity(context, id)?.isCreator == true)
 
-            // 当前访客有发言间隔。用真实 multipart API 追加一张小图，核对页面加载原图的行为。
-            SystemClock.sleep((6_300 - (SystemClock.elapsedRealtime() - messageSeenAt)).coerceAtLeast(0))
+            // 长按进入系统文件选择器的多选模式，确认后由应用发送本次生成的 PNG。
             val name = "android-qa-$caseId.png"
-            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
-            val png = ByteArrayOutputStream().use { stream ->
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
-                stream.toByteArray()
-            }
-            val identity = checkNotNull(NativeAnonymousTopicApi.readIdentity(context, id))
-            val sent = NativeAnonymousTopicApi.sendMessage(context, id, "", identity.identityToken, listOf(NativeUploadFile(name, "image/png", png)))
-            assertEquals(name, sent.attachments.single().originalName)
+            createImageInDownloads(context, name)
+            val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            val pickerPackage = "com.google.android.documentsui"
+            tap("anonymous-topic-pick-files")
+            val document = By.pkg(pickerPackage).text(name)
+            checkNotNull(device.wait(Until.findObject(document), 20_000)) { "Downloads image did not appear in DocumentsUI" }.longClick()
+            val confirm = By.pkg(pickerPackage).res(Pattern.compile(".*/action_menu_(select|open)"))
+            checkNotNull(device.wait(Until.findObject(confirm), 10_000)) { "DocumentsUI did not expose its selection action" }.click()
+            waitFor(hasText(name))
+            // 站点要求同一访客的连续发言留出间隔，选取文件期间可与等待重叠。
+            SystemClock.sleep((6_300 - (SystemClock.elapsedRealtime() - messageSeenAt)).coerceAtLeast(0))
+            tap("anonymous-topic-send")
             val image = hasContentDescription(name)
             val thumbnail = image and hasAnyAncestor(dialog)
             waitFor(thumbnail)
+            val attachment = NativeAnonymousTopicApi.get(context, id).messages.flatMap { it.attachments }.single { it.originalName == name }
+            assertEquals("image/png", attachment.mimeType)
             compose.onNode(thumbnail and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             waitFor(image and !hasAnyAncestor(dialog))
             compose.onNode(image and !hasAnyAncestor(dialog), useUnmergedTree = true).assertIsDisplayed()
-            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+            device.pressBack()
+
+            // 点赞只作用于本场景新发的消息，核对生产计数随页面提交变化。
+            tap("anonymous-message-like-${serverMessage.id}")
+            waitFor(hasTestTag("anonymous-message-like-${serverMessage.id}") and hasAnyDescendant(hasText("1")))
+            assertEquals(1, NativeAnonymousTopicApi.get(context, id).messages.single { it.id == serverMessage.id }.likeCount)
 
             // 关闭、重开再关闭本次创建的话题，确认页面发言权限与服务端状态同步。
             val input = hasTestTag("anonymous-topic-message-input")
@@ -132,6 +149,32 @@ class NativeProductionAnonymousTopicDeviceTest {
             assertEquals("closed", closed.summary.status)
             assertFalse(closed.summary.isHidden)
         }
+    }
+
+    /**
+     * 新增测试所用 PNG，供 Android 系统文件选择器读取，保留系统文件和测试话题作为证据。
+     * @param context 隔离测试包的上下文。
+     * @param name 本次运行专属的文件名。
+     */
+    private fun createImageInDownloads(context: Context, name: String) {
+        // 生成最小 PNG，避免依赖联网下载和模拟器预置媒体。
+        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+        val bytes = ByteArrayOutputStream().use { output ->
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+            output.toByteArray()
+        }
+        bitmap.recycle()
+        // 先写入完整文件再设为可见，选择器不会读到不完整的图片。
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+        checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
+        check(resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1)
     }
 
     /** 等待 matcher 对应的交互节点在真实页面出现。 */

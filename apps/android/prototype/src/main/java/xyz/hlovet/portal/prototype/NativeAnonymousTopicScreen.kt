@@ -1128,7 +1128,7 @@ private fun AnonymousTopicDialog(
                 }
                 // 关闭或隐藏是只读状态，三个提交入口一起禁用并在输入区显示原因。
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    IconButton(onClick = onPickFiles, enabled = canCompose && !saving, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.AttachFile, contentDescription = nativePhrase("添加附件", "Add attachment"), tint = HlovetUi.muted) }
+                    IconButton(onClick = onPickFiles, enabled = canCompose && !saving, modifier = Modifier.size(38.dp).testTag("anonymous-topic-pick-files")) { Icon(Icons.Filled.AttachFile, contentDescription = nativePhrase("添加附件", "Add attachment"), tint = HlovetUi.muted) }
                     OutlinedTextField(value = message, onValueChange = onMessageChange, enabled = canCompose && !saving, modifier = Modifier.weight(1f).testTag("anonymous-topic-message-input"), minLines = 1, maxLines = 4, label = { Text(composerLabel, fontSize = 11.sp) }, colors = loginFieldColors())
                     IconButton(onClick = onSend, enabled = canCompose && !saving && (message.isNotBlank() || pendingFiles.isNotEmpty()), modifier = Modifier.size(40.dp).testTag("anonymous-topic-send")) { Icon(if (saving) Icons.Filled.Done else Icons.Filled.Send, contentDescription = nativePhrase("发送", "Send"), tint = HlovetUi.accent) }
                 }
