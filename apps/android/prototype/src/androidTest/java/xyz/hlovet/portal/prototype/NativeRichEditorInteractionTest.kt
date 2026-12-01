@@ -7,6 +7,11 @@ import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,7 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** 在实际 Android WebView 中验证任务列表的键盘交互及序列化，不替换编辑器脚本。 */
+/** 在实际 Android WebView 中验证任务列表和积分资源交互，不替换编辑器脚本。 */
 @RunWith(AndroidJUnit4::class)
 class NativeRichEditorInteractionTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -52,7 +57,7 @@ class NativeRichEditorInteractionTest {
         // 组件使用与文章、模板相同的 WebView，测试不调用网络接口。
         compose.setContent {
             HlovetTheme {
-                NativeRichEditorWebView(content = html, onContentChange = {}, onResourceRequest = {},
+                NativeRichEditorWebView(content = html, onContentChange = {},
                     visualInsertRequest = null, onVisualInsertHandled = {}, modifier = Modifier.fillMaxSize())
             }
         }
@@ -95,6 +100,29 @@ class NativeRichEditorInteractionTest {
         val html = sanitizeNativeArticleHtml(JSONTokener(evaluate("window.readEditorContent()" )).nextValue() as String)
         File(context.filesDir, "native-rich-editor-$name.html").writeText(html)
         return html
+    }
+
+    /** 已有资源从实际弹窗回填并改价后，保存正文只能变化积分属性。 */
+    @Test fun editingPointsInDialogKeepsExactlyOneResourceAndItsBody() {
+        // 从资源内打开 Compose 弹窗，验证 WebView 到原生再回到 WebView 的真实积分值。
+        val original = "<p>before</p><resource-block data-points=\"7\"><p>paid <strong>body</strong></p></resource-block><p>after</p>"
+        open(original)
+        caret("#editor resource-block p", 2)
+        evaluate("document.getElementById('insert-resource').click();")
+        val points = compose.onNode(hasSetTextAction())
+        points.assertTextContains("7")
+        points.performTextReplacement("10001")
+        val save = compose.onNode(hasText("保存") or hasText("Save"))
+        save.performClick()
+        compose.onNode(hasText("积分必须是 1 到 10000 的整数。") or hasText("Points must be an integer from 1 to 10000.")).assertExists()
+        assertEquals(sanitizeNativeArticleHtml(original), snapshot("resource-invalid-points"))
+
+        // 修正积分后用同一个弹窗提交；校验净 HTML 既没有复制也没有丢失格式。
+        points.performTextReplacement("23")
+        save.performClick()
+        compose.waitUntil(10_000) { evaluate("document.querySelector('#editor resource-block').getAttribute('data-points')") == "\"23\"" }
+        assertEquals(sanitizeNativeArticleHtml(original.replace("data-points=\"7\"", "data-points=\"23\"")), snapshot("resource-price-changed"))
+        points.assertDoesNotExist()
     }
 
     /** 回车应在光标处分成两个独立任务，后半段保留格式并默认未完成。 */

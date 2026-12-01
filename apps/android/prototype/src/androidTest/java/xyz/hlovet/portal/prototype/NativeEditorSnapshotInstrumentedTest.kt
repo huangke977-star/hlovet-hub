@@ -22,6 +22,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/** 用真实 WebView 核对保存动作读到的正文，以及宿主回填和正文替换的边界。 */
 @RunWith(AndroidJUnit4::class)
 class NativeEditorSnapshotInstrumentedTest {
     @get:Rule
@@ -29,7 +30,9 @@ class NativeEditorSnapshotInstrumentedTest {
 
     private val snapshot = NativeEditorSnapshot()
     private val visible = mutableStateOf(true)
+    private val hostContent = mutableStateOf("<p>original body</p>")
     private var reportedContent = "<p>original body</p>"
+    private val reports = mutableListOf<String>()
     private lateinit var webView: WebView
 
     private fun findWebView(view: View): WebView? {
@@ -52,14 +55,15 @@ class NativeEditorSnapshotInstrumentedTest {
         return result
     }
 
+    /** 挂载实际编辑器，并等待可供保存的快照接口就绪。 */
     private fun openEditor() {
+        // 允许测试分别推进宿主正文与 WebView 回报，不用假编辑器替代两者同步。
         compose.setContent {
             HlovetTheme {
                 if (visible.value) {
                     NativeRichEditorWebView(
-                        content = "<p>original body</p>",
-                        onContentChange = { reportedContent = it },
-                        onResourceRequest = {},
+                        content = hostContent.value,
+                        onContentChange = { reportedContent = it; reports.add(it) },
                         editorSnapshot = snapshot,
                         visualInsertRequest = null,
                         onVisualInsertHandled = {},
@@ -115,6 +119,40 @@ class NativeEditorSnapshotInstrumentedTest {
         evaluate("window.setEditorContent(${JSONObject.quote(liveContent)});")
         assertEquals("<p>original body</p>", reportedContent)
         assertEquals(liveContent, capture())
+    }
+
+    /** 回填本次保存读取的积分资源正文，不应建立新的撤销基线。 */
+    @Test
+    fun echoingSavedSnapshotKeepsResourceUndoAndRedo() {
+        // 尚未改变宿主参数时从生产插入入口修改 DOM，再模拟文章或模板的保存动作。
+        openEditor()
+        evaluate("window.insertEditorHtml('<resource-block data-points=\"23\"><p>paid body</p></resource-block>');")
+        val saved = capture()
+        assertTrue(saved.contains("<resource-block data-points=\"23\"><p>paid body</p></resource-block>"))
+        compose.runOnIdle { hostContent.value = saved }
+        compose.waitForIdle()
+
+        // 回填不影响历史顺序，撤销删除刚插入的资源，重做原样恢复。
+        evaluate("document.querySelector('[data-command=undo]').click();")
+        assertEquals("<p>original body</p>", capture())
+        evaluate("document.querySelector('[data-command=redo]').click();")
+        assertEquals(saved, capture())
+    }
+
+    /** 外部替换后忽略旧正文的迟到回报，当前正文仍能正常同步。 */
+    @Test
+    fun externalReplacementRejectsReportsFromPreviousBody() {
+        // 等待宿主替换已进入 WebView 后，再按固定顺序送达旧回报和新快照。
+        openEditor()
+        val replacement = "<p>replacement</p>"
+        compose.runOnIdle { hostContent.value = replacement }
+        compose.waitUntil(10_000) { evaluate("window.readEditorContent()") == JSONObject.quote(replacement) }
+        evaluate("window.NativeEditor.onContentChanged('<p>stale body</p>', 0); window.syncEditorContent();")
+
+        // 收到当前代次的回报后再确认旧代次从未通知宿主，避免只比对最终一项。
+        compose.waitUntil(10_000) { compose.runOnIdle { reports.contains(replacement) } }
+        compose.runOnIdle { assertEquals(listOf(replacement), reports) }
+        assertEquals(replacement, capture())
     }
 
     @Test

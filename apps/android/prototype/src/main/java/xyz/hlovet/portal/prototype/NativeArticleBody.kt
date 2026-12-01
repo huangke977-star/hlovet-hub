@@ -49,7 +49,6 @@ import kotlin.math.roundToInt
 import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.ext.task.list.items.TaskListItemsExtension
 import org.commonmark.parser.Parser
-import org.commonmark.renderer.html.HtmlRenderer
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Tag
@@ -60,12 +59,6 @@ import java.util.Locale
 
 private val nativeArticleBodyParser: Parser by lazy {
     Parser.builder()
-        .extensions(listOf(TablesExtension.create(), TaskListItemsExtension.create()))
-        .build()
-}
-
-private val nativeArticleBodyRenderer: HtmlRenderer by lazy {
-    HtmlRenderer.builder()
         .extensions(listOf(TablesExtension.create(), TaskListItemsExtension.create()))
         .build()
 }
@@ -197,12 +190,15 @@ internal fun nativeDetectedArticleContentFormat(content: String): String =
         "markdown"
     }
 
+/** 根据 contentFormat 生成 content 的安全阅读文档，已解锁资源和公开正文沿用同一套渲染。 */
 private fun nativeArticleBodyDocument(content: String, contentFormat: String): org.jsoup.nodes.Document {
+    // Markdown 与预览共用换行规则；已有 HTML 不再按 Markdown 重新解释。
     val rendered = if (contentFormat.equals("html", ignoreCase = true)) {
         content
     } else {
-        nativeArticleBodyRenderer.render(nativeArticleBodyParser.parse(content))
+        nativeArticleMarkdownRenderer.render(nativeArticleBodyParser.parse(content))
     }
+    // 统一清理不允许的节点，并为阅读模式恢复只读任务列表的结构。
     return Jsoup.parseBodyFragment(sanitizeNativeArticleHtml(rendered)).also(::normalizeNativeArticleTaskLists)
 }
 

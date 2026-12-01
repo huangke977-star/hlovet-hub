@@ -13,9 +13,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -32,6 +34,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -41,7 +44,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** 通过真实编辑组件和受控 HTTP 时序验证离线草稿恢复，不访问线上接口或用户偏好。 */
+/** 通过真实编辑组件和本地 HTTP 夹具验证草稿、版本恢复及格式切换，不访问线上接口和用户偏好。 */
 @RunWith(AndroidJUnit4::class)
 class NativeEditorRecoveryTest {
     @get:Rule(order = 0) val network = NativeLoopbackNetworkRule()
@@ -59,6 +62,8 @@ class NativeEditorRecoveryTest {
     @Volatile private var failSave = false
     @Volatile private var saveGate: CountDownLatch? = null
     @Volatile private var savedCallbacks = 0
+    @Volatile private var versionRestoreRequests = 0
+    @Volatile private var paidVersionBody: String? = null
     private val session = NativeSession(
         accessToken = "fixture-editor-token", refreshToken = "fixture-editor-refresh",
         userId = 871, username = "fixture-editor", nickname = "Fixture editor",
@@ -98,6 +103,24 @@ class NativeEditorRecoveryTest {
                         return json(article(input).toString())
                     }
                     if (offline) return json("{\"message\":\"Fixture offline\"}", 503)
+                    val versionBody = paidVersionBody
+                    if (versionBody != null) {
+                        // 原文章是已发布 HTML，恢复旧 Markdown 后状态变为草稿，但不清空首次发布时间。
+                        val publishedAt = "2026-10-12T01:00:00.000Z"
+                        val version = JSONObject().put("id", 91).put("versionNumber", 1).put("source", "manual")
+                            .put("createdAt", "2026-10-10T01:00:00.000Z").put("changedFields", JSONArray().put("content"))
+                        when (request.method to path) {
+                            "GET" to "/articles/mine/71" -> return json(article().put("publishedAt", publishedAt)
+                                .put("status", "published").put("contentFormat", "html").put("content", "<p>Published body</p>").toString())
+                            "GET" to "/articles/71/versions" -> return json(JSONObject().put("items", JSONArray().put(version)).toString())
+                            "GET" to "/articles/71/versions/91" -> return json(version.put("title", "Server title")
+                                .put("contentFormat", "markdown").put("content", versionBody).toString())
+                            "POST" to "/articles/71/versions/91/restore" -> {
+                                versionRestoreRequests++
+                                return json(article().put("publishedAt", publishedAt).put("content", versionBody).toString())
+                            }
+                        }
+                    }
                     if (request.method == "GET" && path == "/articles/mine/71") return json(article().toString())
                     return json("{\"message\":\"Unexpected fixture request\"}", 404)
                 }
@@ -283,6 +306,71 @@ class NativeEditorRecoveryTest {
         assertNull(readNativeLocalDraft(context, draftKey(71)))
     }
 
+    /** 切换、撤销与自动保存都使用同一版本的正文和积分语法。 */
+    @Test
+    fun sourceFormatUndoAndRedoKeepPaidContentProtected() {
+        // 从已加载 Markdown 草稿出发，直接点击 HTML 格式而非借助可视模式转换。
+        show(71)
+        val markdown = "Public lead\n\n:::resource{points=12}\nPaid body\n:::\n\nPublic tail"
+        val htmlBlock = "<resource-block data-points=\"12\"><p>Paid body</p></resource-block>"
+        val first = gate()
+        fill("正文", markdown)
+        compose.onNodeWithText("HTML", useUnmergedTree = true).performScrollTo().performClick()
+        field("正文").assertTextContains(htmlBlock, substring = true)
+
+        // 撤销和重做后检查独立草稿快照，防止只恢复正文却保留了另一个格式。
+        compose.onNodeWithContentDescription("撤销").performScrollTo().performClick()
+        val reverted = requireNotNull(readNativeLocalDraft(context, draftKey(71))).input
+        assertEquals("markdown", reverted.contentFormat)
+        assertEquals(markdown, reverted.content)
+        compose.onNodeWithContentDescription("重做").performScrollTo().performClick()
+        val converted = requireNotNull(readNativeLocalDraft(context, draftKey(71))).input
+        assertEquals("html", converted.contentFormat)
+        assertTrue(converted.content.contains(htmlBlock))
+
+        // 放行旧回包后等实际保存请求，必须按 HTML 发送保护块，而非只对编辑器显示做断言。
+        first.countDown()
+        compose.waitUntil(12_000) {
+            requests.any { (_, body) -> body.optString("contentFormat") == "html" && body.optString("content").contains(htmlBlock) }
+        }
+        assertTrue(requests.none { (_, body) -> body.optString("contentFormat") == "html" && body.optString("content").contains(":::resource{") })
+    }
+
+    /** 从曾发布的文章恢复出来的草稿不可通过转换格式改变既有兑换键。 */
+    @Test
+    fun restoredPublishedDraftKeepsPaidSourceUnchanged() {
+        // 从已发布的 HTML 页面打开版本历史，恢复同一篇文章之前的 Markdown 正文。
+        val markdown = "Public lead\n\n:::resource{points=12}\nPaid body\n:::"
+        paidVersionBody = markdown
+        show(71)
+        compose.onNodeWithContentDescription("版本历史").performClick()
+        waitText("版本 1")
+        compose.onNode(hasText("版本 1") and hasClickAction()).performClick()
+        waitText("恢复")
+        compose.onNode(hasText("恢复") and hasClickAction()).performClick()
+
+        // 首次点击只打开确认框；取消后仍停留在同一版本预览且没有恢复请求。
+        waitText("恢复历史版本")
+        compose.onNodeWithText("确定恢复到版本 1 吗？当前内容会先保留在版本历史中。").assertExists()
+        assertEquals(0, versionRestoreRequests)
+        compose.onNodeWithText("取消").performClick()
+        assertEquals(0, versionRestoreRequests)
+        waitText("恢复")
+        compose.onNode(hasText("恢复") and hasClickAction()).performClick()
+        waitText("恢复历史版本")
+        compose.onNodeWithText("确认恢复").performClick()
+        waitText("历史版本已恢复为新草稿。")
+        assertEquals(1, versionRestoreRequests)
+        field("正文").assertTextContains(markdown)
+
+        // 切换必须明确拒绝，不得修改编辑内容、创建恢复副本或发起自动保存。
+        compose.onNodeWithText("HTML", useUnmergedTree = true).performScrollTo().performClick()
+        waitText(nativeArticleFormatConversionError())
+        field("正文").assertTextContains(markdown)
+        assertNull(readNativeLocalDraft(context, draftKey(71)))
+        assertTrue(requests.isEmpty())
+    }
+
     /** 安装一次测试宿主，用 generation 控制组件重建，Context 始终指向独立偏好。 */
     private fun show(id: Int?) {
         // 所有文章保存回调只计数，不执行外部页面跳转。
@@ -347,13 +435,14 @@ class NativeEditorRecoveryTest {
         return NativeDraftInput(title, "", body, "markdown", "随笔", "", "", "public", emptyList())
     }
 
-    /** 将 input 转成编号 71 的保存回包；缺省 input 返回服务器旧正文。 */
+    /** 将 input 转成编号 71 的草稿回包；缺省 input 返回服务器初始正文。 */
     private fun article(input: JSONObject? = null): JSONObject {
         // 回包保留提交时快照，刻意不包含请求后继续输入的字符。
         return JSONObject().put("id", 71).put("title", input?.optString("title") ?: "Server title")
             .put("summary", input?.optString("summary") ?: "").put("content", input?.optString("content") ?: "Server body")
             .put("contentFormat", input?.optString("contentFormat") ?: "markdown").put("category", "随笔")
             .put("tags", "").put("titleColor", "").put("visibility", "public").put("status", "draft")
+            .put("publishedAt", JSONObject.NULL)
             .put("slug", "fixture-editor-71").put("updatedAt", "2026-10-14T01:00:00.000Z")
     }
 

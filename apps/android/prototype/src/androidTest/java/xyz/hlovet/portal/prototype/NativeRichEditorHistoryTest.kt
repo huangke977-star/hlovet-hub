@@ -52,7 +52,7 @@ class NativeRichEditorHistoryTest {
         // 使用文章与模板的同一编辑组件，组件测试不发起业务写请求。
         compose.setContent {
             HlovetTheme {
-                NativeRichEditorWebView(content = html, onContentChange = {}, onResourceRequest = {},
+                NativeRichEditorWebView(content = html, onContentChange = {},
                     visualInsertRequest = null, onVisualInsertHandled = {}, modifier = Modifier.fillMaxSize())
             }
         }
@@ -310,6 +310,97 @@ class NativeRichEditorHistoryTest {
         evaluate("for(var index=0;index<100;index++)document.querySelector('[data-command=redo]').click();")
         assertEquals("85", evaluate("document.querySelectorAll('#editor span').length"))
         snapshot("bounded-redo")
+    }
+
+    /** 选区按段包裹，移动后的临时光标不参与提交，资源的撤销和重做作为一步执行。 */
+    @Test fun resourceWrapUsesOriginalFormattedBlocksAndKeepsOneHistoryStep() {
+        // 选中跨段范围后把浏览器光标移到区外，模拟原生弹窗抢占焦点后的变化。
+        val original = "<p>before</p><p><strong>first</strong></p><p><em>second</em></p><p>after</p>"
+        open(original)
+        evaluate("var first = document.querySelector('#editor strong').firstChild; var last = document.querySelector('#editor em').firstChild; window.getSelection().setBaseAndExtent(first, 1, last, 3); document.getElementById('insert-resource').click();")
+        select("#editor p:last-child", 2)
+        assertEquals("true", evaluate("window.applyEditorResource(15)"))
+        assertEquals("false", evaluate("window.applyEditorResource(16)"))
+        val wrapped = "<p>before</p><resource-block data-points=\"15\"><p><strong>first</strong></p><p><em>second</em></p></resource-block><p>after</p>"
+        assertEquals(sanitizeNativeArticleHtml(wrapped), snapshot("resource-wrapped"))
+        command("undo")
+        assertEquals(sanitizeNativeArticleHtml(original), snapshot("resource-wrap-undo"))
+        command("redo")
+        assertEquals(sanitizeNativeArticleHtml(wrapped), snapshot("resource-wrap-redo"))
+
+        // 原位修改已有资源的积分也应是单独一步，撤销不能移除已存在的资源。
+        select("#editor resource-block strong", 2)
+        evaluate("document.getElementById('insert-resource').click();")
+        assertEquals("true", evaluate("window.applyEditorResource(19)"))
+        command("undo")
+        assertEquals(sanitizeNativeArticleHtml(wrapped), snapshot("resource-edit-undo"))
+        command("redo")
+        assertEquals(sanitizeNativeArticleHtml(wrapped.replace("data-points=\"15\"", "data-points=\"19\"")), snapshot("resource-edit-redo"))
+    }
+
+    /** 选区跨已有资源或已被外部正文替换时，禁止插入、嵌套或修改其他内容。 */
+    @Test fun resourceRejectsOverlappingOrReplacedSelection() {
+        // 两端均在普通段落并不代表中间没有已有资源；拒绝操作并完整保留正文。
+        val original = "<p>before</p><resource-block data-points=\"7\"><p>paid body</p></resource-block><p>after</p>"
+        open(original)
+        evaluate("var first = document.querySelector('#editor > p').firstChild; var last = document.querySelector('#editor > p:last-child').firstChild; window.getSelection().setBaseAndExtent(first, 2, last, 2); document.getElementById('insert-resource').click();")
+        assertEquals("\"overlap\"", evaluate("window.applyEditorResource(11)"))
+        assertEquals(sanitizeNativeArticleHtml(original), snapshot("resource-overlap"))
+
+        // 从已有资源打开后模拟版本回读；迟到提交不得污染新版本的正文。
+        select("#editor resource-block p", 3)
+        evaluate("document.getElementById('insert-resource').click(); window.setEditorContent('<p>replacement</p>');")
+        assertEquals("false", evaluate("window.applyEditorResource(11)"))
+        assertEquals("<p>replacement</p>", snapshot("resource-replaced"))
+    }
+
+    /** 无选区时插入可继续输入的空资源段落，保留光标前后的公开正文。 */
+    @Test fun resourceAtCaretCreatesAnEditableParagraphWithoutGatingNeighborText() {
+        // 在普通正文中段插入，资源内容必须为空，光标应落在资源内部而非正文末尾。
+        open("<p>beforeafter</p>")
+        select("#editor p", 6)
+        evaluate("document.getElementById('insert-resource').click();")
+        assertEquals("true", evaluate("window.applyEditorResource(10)"))
+        assertEquals("true", evaluate("var resource = document.querySelector('#editor > resource-block'); resource.previousElementSibling.textContent === 'before' && resource.nextElementSibling.textContent === 'after' && resource.textContent === '' && document.getSelection().anchorNode === resource.querySelector('p')"))
+    }
+
+    /** 任务列表首段必须保留，后续段落可以独立设置兑换积分，勾选状态不变。 */
+    @Test fun taskResourceWrapKeepsRequiredFirstParagraphAndCheckState() {
+        // 从已勾选任务打开积分编辑，选择首段失败时不得改变任务或添加付费内容。
+        open("""<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked><span></span></label><div><p>task title</p><p>paid details</p></div></li></ul>""")
+        select("#editor li p", 1, 4)
+        evaluate("document.getElementById('insert-resource').click();")
+        assertEquals("\"structure\"", evaluate("window.applyEditorResource(7)"))
+        assertEquals("0", evaluate("document.querySelectorAll('#editor resource-block').length"))
+
+        // 只将后续段落包裹成资源，保留任务首段和复选框；一步撤销恢复原结构。
+        select("#editor li p:nth-child(2)", 1, 4)
+        evaluate("document.getElementById('insert-resource').click();")
+        assertEquals("true", evaluate("window.applyEditorResource(7)"))
+        assertEquals("true", evaluate("var task = document.querySelector('#editor li'); task.querySelector('input').checked && task.querySelector('div > p').textContent === 'task title' && task.querySelector('div > p + resource-block > p').textContent === 'paid details'"))
+        command("undo")
+        assertEquals("true", evaluate("!!document.querySelector('#editor li div > p + p') && document.querySelector('#editor li input').checked"))
+    }
+
+    /** 在代码中插入空资源时分割原文，两个代码卡片仍保持原语言并可整体撤销。 */
+    @Test fun emptyResourceSplitsCodeAtCaretAndUndoJoinsIt() {
+        // 使用真实代码卡片和语法高亮，校验净正文中没有卡片控件或重复高亮文本。
+        val original = "<pre data-language=\"sql\"><code class=\"language-sql\">select 1;\nselect 2;</code></pre>"
+        open(original)
+        select("#editor pre code", 10)
+        evaluate("document.getElementById('insert-resource').click();")
+        assertEquals("true", evaluate("window.applyEditorResource(7)"))
+        val split = "<pre data-language=\"sql\"><code class=\"language-sql\">select 1;\n</code></pre>" +
+            "<resource-block data-points=\"7\"><p><br></p></resource-block>" +
+            "<pre data-language=\"sql\"><code class=\"language-sql\">select 2;</code></pre>"
+        assertEquals(JSONObject.quote(split), evaluate("window.readEditorContent()"))
+        assertEquals("2", evaluate("document.querySelectorAll('#editor .native-code-card-language').length"))
+
+        // 拆分和插入是一项编辑操作，撤销回原始代码，重做恢复两段与空资源。
+        command("undo")
+        assertEquals(JSONObject.quote(original), evaluate("window.readEditorContent()"))
+        command("redo")
+        assertEquals(JSONObject.quote(split), evaluate("window.readEditorContent()"))
     }
 
     /** 资源解包应保留正文，撤销和重做同步恢复资源边界及积分属性。 */

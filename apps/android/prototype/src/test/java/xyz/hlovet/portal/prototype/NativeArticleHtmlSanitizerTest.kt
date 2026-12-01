@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** 验证阅读、预览和可视编辑器共用的文章 HTML 净化与显示规则。 */
 class NativeArticleHtmlSanitizerTest {
     @Test
     fun rendersMarkdownArticleBodyFeaturesForNativePreview() {
@@ -29,6 +30,24 @@ class NativeArticleHtmlSanitizerTest {
         assertTrue(html.contains("<h2>HTML body</h2>"))
         assertTrue(html.contains(BuildConfig.API_BASE_URL.trimEnd('/') + "/uploads/article/image.png"))
         assertTrue(html.contains("alt=\"Preview\""))
+    }
+
+    /** 文章媒体白名单与 API 保持一致，保留 source 和移动端内联播放属性。 */
+    @Test
+    fun keepsNestedMediaSourcesAndVideoInlinePlaybackAttribute() {
+        // 站内 source 应保留 src/type，邮件协议和未知属性必须被净化掉。
+        val html = sanitizeNativeArticleHtml(
+            "<video controls playsinline poster=\"/poster.png\" data-extra=\"drop\">" +
+                "<source src=\"/uploads/video.webm\" type=\"video/webm\">" +
+                "<source src=\"mailto:bad@example.com\" type=\"video/mp4\">fallback" +
+                "</video>",
+        )
+
+        assertTrue(html.contains("<video controls playsinline poster=\"/poster.png\">"))
+        assertTrue(html.contains("<source src=\"/uploads/video.webm\" type=\"video/webm\">"))
+        assertFalse(html.contains("mailto:bad@example.com"))
+        assertFalse(html.contains("data-extra"))
+        assertTrue(html.contains("fallback"))
     }
 
     @Test
@@ -225,18 +244,22 @@ class NativeArticleHtmlSanitizerTest {
         assertTrue(page.contains("id=\"open-ai-assistant\""))
     }
 
+    /** 编辑器、预览与阅读保留高亮显示，但持久化和撤销历史只包含代码原文。 */
     @Test
     fun syntaxHighlightingStaysInPresentationLayerInsteadOfStoredArticleHtml() {
+        // 同一段有语言标签的代码同时进入净化与三个显示入口。
         val source = "<pre data-language=\"javascript\"><code class=\"language-javascript\">const answer = 42;</code></pre>"
         val stored = sanitizeNativeArticleHtml(source)
         val editorPage = buildNativeRichEditorHtml(source)
         val previewPage = buildPreviewHtml("Code", "", "", source, "html")
         val articlePage = buildNativeArticleBodyHtml(source, "html")
 
+        // 保存 HTML 通过与历史相同的净化路径移除展示节点，阅读与预览仍加载高亮样式。
         assertFalse(stored.contains("hljs"))
         assertFalse(stored.contains("hlovet-code-highlight"))
         assertTrue(editorPage.contains("serializedEditorHtml()"))
-        assertTrue(editorPage.contains("window.HlovetSyntax.stripEditorArtifacts(wrapper)"))
+        assertTrue(editorPage.contains("cleanHistoryClone(clone);"))
+        assertTrue(editorPage.contains("window.HlovetSyntax.stripEditorArtifacts(clone)"))
         assertTrue(editorPage.contains("hlovet-code-highlight"))
         assertTrue(previewPage.contains(".hljs-keyword"))
         assertTrue(articlePage.contains(".hljs-keyword"))

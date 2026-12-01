@@ -115,7 +115,7 @@ class NativeArticleAppearanceDeviceTest {
                     when (surface) {
                         ArticleSurface.READER -> NativeArticleBodyWebView(content, "html", null, "appearance-fixture", true, {}, {}, Modifier.fillMaxSize())
                         ArticleSurface.PREVIEW -> NativePreviewWebView("Appearance article", "#CC3344", "Article summary", content, "html", modifier = Modifier.fillMaxSize())
-                        ArticleSurface.EDITOR -> NativeRichEditorWebView(content, { content = it; lastContent.set(it); contentChanges.incrementAndGet() }, {},
+                        ArticleSurface.EDITOR -> NativeRichEditorWebView(content, { content = it; lastContent.set(it); contentChanges.incrementAndGet() },
                             visualInsertRequest = null, onVisualInsertHandled = {}, modifier = Modifier.fillMaxSize())
                     }
                 }

@@ -21,6 +21,7 @@ internal data class NativeArticleList(
     val totalPages: Int,
 )
 
+/** 文章编辑回包，保留服务端当前状态和判断旧兑换记录所需的发布历史。 */
 internal data class NativeDraftArticle(
     val id: Int,
     val title: String,
@@ -39,6 +40,7 @@ internal data class NativeDraftArticle(
     val unpublishAt: String? = null,
     val scheduleError: String? = null,
     val attachments: List<NativeArticleAttachment> = emptyList(),
+    val neverPublishedDraft: Boolean = false,
 )
 
 internal data class NativeDraftList(
@@ -331,20 +333,36 @@ internal object NativeArticleApi {
             .toScheduleItems()
     }
 
+    /**
+     * 更新文章的定时发布与定时下线时间，并返回服务端保存后的编辑状态。
+     *
+     * @param accessToken 当前登录用户的访问令牌。
+     * @param id 需要更新计划的文章 ID。
+     * @param publishAt 定时发布时间；为空表示清除发布计划。
+     * @param unpublishAt 定时下线时间；为空表示清除下线计划。
+     * @return 服务端保存后的文章编辑模型，包含最终计划和草稿发布状态。
+     */
     fun scheduleArticle(
         accessToken: String,
         id: Int,
         publishAt: String?,
         unpublishAt: String?,
-    ): RemoteArticle {
+    ): NativeDraftArticle {
         val body = JSONObject().apply {
             put("publishAt", publishAt ?: JSONObject.NULL)
             put("unpublishAt", unpublishAt ?: JSONObject.NULL)
         }
-        return requestMutation("/articles/$id/schedule", "PATCH", accessToken, body).toRemoteArticle()
+        return requestMutation("/articles/$id/schedule", "PATCH", accessToken, body).toDraftArticle()
     }
 
-    fun cancelArticleSchedule(accessToken: String, id: Int): RemoteArticle {
+    /**
+     * 取消文章的定时发布与下线计划，并返回服务端更新后的草稿状态。
+     *
+     * @param accessToken 当前登录用户的访问令牌。
+     * @param id 需要取消计划的文章 ID。
+     * @return 取消计划后的文章编辑模型；服务端未返回计划时对应字段保持为空。
+     */
+    fun cancelArticleSchedule(accessToken: String, id: Int): NativeDraftArticle {
         return scheduleArticle(accessToken, id, publishAt = null, unpublishAt = null)
     }
 
@@ -1064,7 +1082,7 @@ internal object NativeArticleApi {
         roleCodes = optJSONArray("roleCodes").toStrings(),
     )
 
-    /** 从当前文章 JSON 解析编辑模型，计划取嵌套 schedule，UTC 在编辑边界转为设备本地时间。 */
+    /** 将当前文章 JSON 转为编辑模型，保留本地计划时间和服务端明确给出的草稿发布状态。 */
     private fun JSONObject.toDraftArticle(): NativeDraftArticle {
         // 角色以服务端稳定代码为准；没有授权角色时保持空列表，不扩大可见范围。
         val roles = optJSONArray("allowedRoles")
@@ -1079,6 +1097,8 @@ internal object NativeArticleApi {
         }
         // 服务端详情只有 schedule 对象，不能从同名顶层字段读取或直接截断 UTC 时间。
         val schedule = optJSONObject("schedule")
+        // 历史版本恢复为草稿时仍保留首次发布时间；字段缺失不能当作服务端明确返回 null。
+        val neverPublishedDraft = optString("status") == "draft" && opt("publishedAt") === JSONObject.NULL
         return NativeDraftArticle(
             id = optInt("id"),
             title = optString("title"),
@@ -1097,6 +1117,7 @@ internal object NativeArticleApi {
             unpublishAt = nativeLocalDateTimeInput(schedule?.optString("unpublishAt")),
             scheduleError = schedule?.optString("error")?.takeIf { it.isNotBlank() && it != "null" },
             attachments = optJSONArray("attachments").toAttachments(),
+            neverPublishedDraft = neverPublishedDraft,
         )
     }
 

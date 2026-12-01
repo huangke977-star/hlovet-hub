@@ -66,7 +66,7 @@ class NativeEditorSystemFileInputTest {
         evidence = File(context.filesDir, "native-system-input-${UUID.randomUUID()}").apply { mkdirs() }
         compose.runOnUiThread { previousClip = context.getSystemService(ClipboardManager::class.java).primaryClip }
         host.setContent { HlovetTheme {
-            NativeRichEditorWebView("<p>Existing editor body</p>", {}, {},
+            NativeRichEditorWebView("<p>Existing editor body</p>", {},
                 onClipboardFile = { file, complete -> received.add(file); complete(true) },
                 onClipboardFileRejected = { failures.add(it) },
                 onSystemFiles = { uris, permissions ->

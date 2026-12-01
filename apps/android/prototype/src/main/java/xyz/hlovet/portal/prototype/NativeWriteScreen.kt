@@ -44,6 +44,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -119,6 +120,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -140,10 +142,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import org.commonmark.ext.gfm.tables.TablesExtension
-import org.commonmark.ext.task.list.items.TaskListItemsExtension
-import org.commonmark.parser.Parser
-import org.commonmark.renderer.html.HtmlRenderer
 import org.jsoup.Jsoup
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -251,31 +249,38 @@ private fun nativeArticleAssistantOperations() = listOf(
 )
 
 internal fun parseNativeAiTaxonomy(value: String): Pair<String, List<String>>? {
+    // 分类和标签都按模型约定的行首字段读取，避免正文中的同名文字误改文章元数据。
     val category = Regex("(?im)^\\s*(?:分类|category)\\s*[:：]\\s*(.+?)\\s*$")
         .find(value)?.groupValues?.getOrNull(1)?.trim().orEmpty()
     val tagsLine = Regex("(?im)^\\s*(?:标签|tags?)\\s*[:：]\\s*(.+?)\\s*$")
         .find(value)?.groupValues?.getOrNull(1).orEmpty()
+    // AI 可能连续输出多个 Markdown 标记，统一去掉全部前缀后再按标签规则去重。
     val tags = tagsLine
         .split(',', '，', '、')
-        .map { it.trim().removePrefix("#") }
+        .map { it.trim().trimStart('#').trim() }
         .filter { it.isNotBlank() }
         .distinct()
-        .take(6)
+        .take(NATIVE_ARTICLE_TAG_LIMIT)
     return if (category.isBlank() && tags.isEmpty()) null else category to tags
 }
 
+/** 将 AI 返回的 Markdown 正文 value 转为当前 contentFormat 可插入的内容。 */
 private fun nativeAiInsertText(value: String, contentFormat: String): String =
+    // HTML 编辑器先保留正文换行再净化；源码模式仍插入原始 Markdown。
     if (contentFormat == "html") {
-        sanitizeNativeArticleHtml(previewMarkdownRenderer.render(previewMarkdownParser.parse(value)))
+        sanitizeNativeArticleHtml(nativeArticleMarkdownRenderer.render(previewMarkdownParser.parse(value)))
     } else {
         value
     }
 
 private val nativeTaskMarkdownPattern = Regex("^\\s*[-*+]\\s+\\[[ xX]\\]", setOf(RegexOption.MULTILINE))
 
+/** 将剪贴板 value 中的 Markdown 任务清单转为可编辑 HTML；普通文本返回 null 交给原输入控件。 */
 internal fun nativeVisualEditorMarkdownPaste(value: String): String? {
+    // 只识别显式任务语法，避免普通剪贴板文本被意外当成富文本。
     if (!nativeTaskMarkdownPattern.containsMatchIn(value)) return null
-    val rendered = previewMarkdownRenderer.render(previewMarkdownParser.parse(value))
+    // 任务正文与阅读页使用相同的 Markdown 换行，再补齐可视编辑所需的任务结构。
+    val rendered = nativeArticleMarkdownRenderer.render(previewMarkdownParser.parse(value))
     val document = Jsoup.parseBodyFragment(sanitizeNativeArticleHtml(rendered))
     normalizeNativeArticleTaskLists(document)
     return document.body().html()
@@ -350,6 +355,17 @@ internal data class NativeLocalDraftSnapshot(
 
 /** 当前来源账号下可恢复的草稿条目，articleId 为 null 时代表尚未获得服务器编号。 */
 internal data class NativeLocalDraftEntry(val articleId: Int?, val snapshot: NativeLocalDraftSnapshot)
+
+/** 撤销、重做时一起恢复正文和格式，避免原格式的积分标记被按新格式保存。 */
+private data class NativeEditorSourceState(val content: TextFieldValue, val format: String)
+
+/** 返回文章和模板共用的转换失败反馈；原稿和编辑模式保持不变。 */
+internal fun nativeArticleFormatConversionError(): String =
+    // 积分边界或正文结构无法保持时，说明拒绝转换的原因，不把它当成保存失败。
+    nativePhrase(
+        "无法在保留正文和积分资源的前提下切换格式，已保留原稿。",
+        "This format would not preserve the content or point resources. The original was kept.",
+    )
 
 private const val nativeLocalDraftPrefs = "native-article-drafts"
 
@@ -944,20 +960,21 @@ internal fun NativeWriteEditorScreen(
     var visualEditor by remember(articleId, editorKey) {
         mutableStateOf(nativeStartsInVisualEditor(template?.contentFormat))
     }
-    var undoStack by remember(articleId, editorKey) { mutableStateOf<List<TextFieldValue>>(emptyList()) }
-    var redoStack by remember(articleId, editorKey) { mutableStateOf<List<TextFieldValue>>(emptyList()) }
+    var undoStack by remember(articleId, editorKey) { mutableStateOf<List<NativeEditorSourceState>>(emptyList()) }
+    var redoStack by remember(articleId, editorKey) { mutableStateOf<List<NativeEditorSourceState>>(emptyList()) }
+    var switchingFormat by remember(articleId, editorKey) { mutableStateOf(false) }
     var contentFormat by remember(articleId, editorKey) { mutableStateOf(nativeNewArticleContentFormat(template?.contentFormat)) }
     var category by remember(articleId, editorKey) { mutableStateOf(template?.category?.ifBlank { "随笔" } ?: "随笔") }
     var tags by remember(articleId, editorKey) { mutableStateOf(template?.tags?.joinToString(", ").orEmpty()) }
     var visibility by remember(articleId, editorKey) { mutableStateOf(template?.visibility ?: "public") }
     var roleCodes by remember(articleId, editorKey) { mutableStateOf(template?.roleCodes ?: emptyList()) }
     var status by remember(articleId, editorKey) { mutableStateOf("draft") }
+    var confirmedNeverPublishedDraft by remember(articleId, editorKey, session?.userId) { mutableStateOf(false) }
     var saving by remember(articleId, editorKey) { mutableStateOf(false) }
     var readyForSave by remember(articleId, editorKey) { mutableStateOf(articleId == null) }
     var failedSaveRevision by remember(articleId, editorKey) { mutableIntStateOf(-1) }
     var dirty by remember(articleId, editorKey) { mutableStateOf(false) }
     var revision by remember(articleId, editorKey) { mutableIntStateOf(0) }
-    var lastSavedSignature by remember(articleId, editorKey) { mutableStateOf("") }
     var message by remember(articleId, editorKey) {
         mutableStateOf(
             template?.let {
@@ -974,6 +991,7 @@ internal fun NativeWriteEditorScreen(
     var versionsLoading by remember(articleId, editorKey) { mutableStateOf(false) }
     var versions by remember(articleId, editorKey) { mutableStateOf<List<NativeArticleVersionSummary>>(emptyList()) }
     var selectedVersion by remember(articleId, editorKey) { mutableStateOf<NativeArticleVersion?>(null) }
+    var restoreConfirmationVersion by remember(articleId, editorKey) { mutableStateOf<NativeArticleVersion?>(null) }
     var uploading by remember(articleId, editorKey) { mutableStateOf(false) }
     var uploadedAttachments by remember(articleId, editorKey) { mutableStateOf<List<NativeArticleAttachment>>(emptyList()) }
     val uploadMutex = remember(articleId, editorKey) { Mutex() }
@@ -986,8 +1004,8 @@ internal fun NativeWriteEditorScreen(
     var fontSizeDialogVisible by remember(articleId, editorKey) { mutableStateOf(false) }
     var resourceDialogVisible by remember(articleId, editorKey) { mutableStateOf(false) }
     var resourcePoints by remember(articleId, editorKey) { mutableStateOf("10") }
+    var resourceError by remember(articleId, editorKey) { mutableStateOf<String?>(null) }
     var resourceSelection by remember(articleId, editorKey) { mutableStateOf<TextRange?>(null) }
-    var visualSelectionHtml by remember(articleId, editorKey) { mutableStateOf("") }
     var visualInsertHtml by remember(articleId, editorKey) { mutableStateOf<String?>(null) }
     var visualInsertFeedback by remember(articleId, editorKey) { mutableStateOf<String?>(null) }
     var visualInsertNonce by remember(articleId, editorKey) { mutableIntStateOf(0) }
@@ -1000,6 +1018,9 @@ internal fun NativeWriteEditorScreen(
     var visualAiMode by remember(articleId, editorKey) { mutableStateOf(false) }
     var recoveryDraft by remember(articleId, editorKey) { mutableStateOf<NativeLocalDraftSnapshot?>(null) }
     var scheduleDialogVisible by remember(articleId, editorKey) { mutableStateOf(false) }
+    // 服务端已保存的计划和弹窗正在编辑的时间分开，清空输入后仍能识别取消操作。
+    var savedSchedulePublishAt by remember(articleId, editorKey) { mutableStateOf("") }
+    var savedScheduleUnpublishAt by remember(articleId, editorKey) { mutableStateOf("") }
     var schedulePublishAt by remember(articleId, editorKey) { mutableStateOf("") }
     var scheduleUnpublishAt by remember(articleId, editorKey) { mutableStateOf("") }
     var scheduleBusy by remember(articleId, editorKey) { mutableStateOf(false) }
@@ -1011,9 +1032,10 @@ internal fun NativeWriteEditorScreen(
 
     val configuredCategories = (writerSettings?.categories?.map { it.name } ?: emptyList())
         .let { values -> (listOf(category) + values).filter(String::isNotBlank).distinct() }
-    val configuredTags = (writerSettings?.tags?.map { it.name } ?: emptyList())
-        .let { values -> (tags.split(',', '，', '、').map(String::trim) + values).filter(String::isNotBlank).distinct() }
-    val selectedTags = tags.split(',', '，', '、').map(String::trim).filter(String::isNotBlank).distinct()
+    val selectedTags = parseNativeArticleTags(tags)
+    val configuredTags = (selectedTags + (writerSettings?.tags?.flatMap { parseNativeArticleTags(it.name) } ?: emptyList()))
+        .filter(String::isNotBlank)
+        .distinct()
 
     /** 按当前服务器编号动态生成草稿键，异步回调不能持有首次保存前的 new 键。 */
     fun currentLocalDraftKey(): String {
@@ -1090,8 +1112,10 @@ internal fun NativeWriteEditorScreen(
         val previousSelection = content.selection
         val safeSelectionStart = previousSelection.start.coerceIn(0, editableContent.length)
         val safeSelectionEnd = previousSelection.end.coerceIn(safeSelectionStart, editableContent.length)
+        // 历史版本恢复沿用原文章编号，是否允许转换积分段仍以本次回包的发布历史为准。
         serverId = saved.id
         status = saved.status
+        confirmedNeverPublishedDraft = saved.neverPublishedDraft
         title = saved.title
         titleColor = saved.titleColor
         summary = saved.summary
@@ -1101,30 +1125,66 @@ internal fun NativeWriteEditorScreen(
         )
         undoStack = emptyList()
         redoStack = emptyList()
+        // 恢复到另一种正文格式时同步换输入控件，避免把 Markdown 积分标记交给 HTML 编辑器。
+        if (contentFormat != saved.contentFormat) visualEditor = nativeStartsInVisualEditor(saved.contentFormat)
         contentFormat = saved.contentFormat
         category = saved.category.ifBlank { category }
         tags = saved.tags.joinToString(", ")
         visibility = saved.visibility
         roleCodes = saved.roleCodes
-        schedulePublishAt = saved.publishAt.orEmpty()
-        scheduleUnpublishAt = saved.unpublishAt.orEmpty()
+        // 恢复编辑器时记录服务端计划，打开计划弹窗时才生成输入副本。
+        savedSchedulePublishAt = saved.publishAt.orEmpty()
+        savedScheduleUnpublishAt = saved.unpublishAt.orEmpty()
         scheduleError = saved.scheduleError
         uploadedAttachments = saved.attachments
     }
 
-    /** 将 next 正文及选区同步到编辑器；recordHistory 控制是否记录本次文本变更。 */
-    fun updateContent(next: TextFieldValue, recordHistory: Boolean = true) {
-        // 纯选区变化不生成草稿版本，正文变化保留最多 80 步撤销记录。
-        if (next.text == content.text) {
+    /** 将 next 正文与选区写入 nextFormat；正文或格式变更会和撤销记录一起提交。 */
+    fun updateContent(next: TextFieldValue, nextFormat: String = contentFormat) {
+        // 纯选区变化不生成草稿版本；格式转换时不能只撤销正文。
+        if (next.text == content.text && nextFormat == contentFormat) {
             content = next
             return
         }
-        if (recordHistory && next.text != content.text) {
-            undoStack = (undoStack + content).takeLast(80)
-            redoStack = emptyList()
-        }
+        // 草稿落盘发生在格式与正文均就绪后，不保存不匹配的中间状态。
+        undoStack = (undoStack + NativeEditorSourceState(content, contentFormat)).takeLast(80)
+        redoStack = emptyList()
         content = next
+        contentFormat = nextFormat
         markChanged()
+    }
+
+    /** 读取实时正文并切换到 targetFormat 与 openVisual 指定的模式，失败时保留当前稿件。 */
+    suspend fun switchContentEditor(targetFormat: String, openVisual: Boolean) {
+        // 可视快照读取可能挂起，串行化格式和模式切换，避免旧动作覆盖新的编辑状态。
+        if (switchingFormat || (targetFormat == contentFormat && openVisual == visualEditor)) return
+        switchingFormat = true
+        try {
+            val input = currentInputForAction() ?: return
+            val changedFormat = targetFormat != input.contentFormat
+            // 资源键包含正文；只有新文章或服务端明确确认从未发布的草稿可转换积分段。
+            val allowResourceConversion = status == "draft" && (serverId == null || confirmedNeverPublishedDraft)
+            val converted = when {
+                changedFormat && targetFormat == "html" -> nativeMarkdownToHtml(input.content, allowResourceConversion)
+                changedFormat -> nativeHtmlToMarkdown(input.content, allowResourceConversion)
+                openVisual -> sanitizeNativeArticleHtml(input.content)
+                else -> input.content
+            }
+            if (converted == null) {
+                error = nativeArticleFormatConversionError()
+                return
+            }
+            // 仅在正文和格式检查通过后变更模式；仅退出可视时不产生新的草稿版本。
+            if (changedFormat || converted != content.text) updateContent(TextFieldValue(converted), targetFormat)
+            visualEditor = openVisual
+            error = null
+            if (changedFormat && targetFormat == "markdown") {
+                message = nativePhrase("已将 HTML 转换为 Markdown，请检查后保存。", "HTML was converted to Markdown. Review it before saving.")
+            }
+        } finally {
+            // 失败和取消都恢复格式按钮，但不修改正文。
+            switchingFormat = false
+        }
     }
 
     /** 保存当前或 inputOverride 快照，manual 控制接口；成功返回文章，失败保留最新本地输入。 */
@@ -1185,11 +1245,12 @@ internal fun NativeWriteEditorScreen(
             }
             serverId = saved.id
             status = saved.status
+            confirmedNeverPublishedDraft = saved.neverPublishedDraft
             uploadedAttachments = saved.attachments
-            schedulePublishAt = saved.publishAt.orEmpty()
-            scheduleUnpublishAt = saved.unpublishAt.orEmpty()
-            scheduleError = saved.scheduleError
-            lastSavedSignature = inputSignature
+            // 后台保存可能在计划弹窗打开时完成，只更新已确认的计划，不覆盖未提交输入。
+            savedSchedulePublishAt = saved.publishAt.orEmpty()
+            savedScheduleUnpublishAt = saved.unpublishAt.orEmpty()
+            if (!scheduleDialogVisible) scheduleError = saved.scheduleError
             failedSaveRevision = -1
             dirty = liveSignature != inputSignature
             recoveryDraft = null
@@ -1355,6 +1416,8 @@ internal fun NativeWriteEditorScreen(
     LaunchedEffect(session?.accessToken, articleId, editorKey) {
         // 先读取本地副本，即使配置或原文联网失败，也必须保留恢复入口。
         val token = session?.accessToken ?: return@LaunchedEffect
+        // 重新读取已有文章时先收紧转换权限，不能用上次会话的回包判断发布历史。
+        if (articleId != null) confirmedNeverPublishedDraft = false
         val localRecovery = readNativeLocalDraft(context, currentLocalDraftKey())?.takeIf { snapshot ->
             snapshot.input.title.isNotBlank() || snapshot.input.summary.isNotBlank() || snapshot.input.content.isNotBlank()
         }
@@ -1379,7 +1442,6 @@ internal fun NativeWriteEditorScreen(
             }
             recoveryDraft = localRecovery
             loaded = true
-            lastSavedSignature = signature(currentInput())
             return@LaunchedEffect
         }
         loaded = false
@@ -1388,7 +1450,6 @@ internal fun NativeWriteEditorScreen(
             // 只有成功读取服务器原文或用户明确恢复副本后，才允许远程保存。
             val article = withContext(Dispatchers.IO) { NativeArticleApi.getMyArticle(token, articleId) }
             applySavedArticle(article)
-            visualEditor = nativeStartsInVisualEditor(article.contentFormat)
             category = article.category.ifBlank { writerSettings?.categories?.firstOrNull()?.name ?: "随笔" }
             val serverInput = NativeDraftInput(
                 title = article.title,
@@ -1406,7 +1467,6 @@ internal fun NativeWriteEditorScreen(
             }
             readyForSave = true
             dirty = false
-            lastSavedSignature = signature(currentInput())
         } catch (exception: CancellationException) {
             // 页面退出时取消初始化，不覆盖下一页面的状态。
             throw exception
@@ -1427,11 +1487,11 @@ internal fun NativeWriteEditorScreen(
         writeNativeLocalDraft(context, currentLocalDraftKey(), currentInput(), userId = session?.userId, articleId = serverId)
     }
 
-    LaunchedEffect(revision, loaded, dirty, serverId, saving, uploading, attachmentBusyId, readyForSave, recoveryDraft, failedSaveRevision) {
+    LaunchedEffect(revision, loaded, dirty, serverId, saving, uploading, attachmentBusyId, readyForSave, recoveryDraft, failedSaveRevision, scheduleBusy) {
         // 防抖任务只决定何时发起请求，输入改变不得取消一个已经发出的保存。
-        if (!loaded || !dirty || saving || uploading || attachmentBusyId != 0 || !readyForSave || recoveryDraft != null || revision == 0 || revision == failedSaveRevision) return@LaunchedEffect
+        if (!loaded || !dirty || saving || scheduleBusy || uploading || attachmentBusyId != 0 || !readyForSave || recoveryDraft != null || revision == 0 || revision == failedSaveRevision) return@LaunchedEffect
         delay(1400)
-        if (!saving && !uploading && attachmentBusyId == 0 && dirty) scope.launch { saveDraft(showMessage = false) }
+        if (!saving && !scheduleBusy && !uploading && attachmentBusyId == 0 && dirty) scope.launch { saveDraft(showMessage = false) }
     }
 
     /** 手动保存当前实时输入，验证通过后显示保存结果。 */
@@ -1493,17 +1553,15 @@ internal fun NativeWriteEditorScreen(
         }
     }
 
+    /** 切换文章标签；历史超限数据只允许移除，普通数据最多保留六个不同标签。 */
     fun toggleTag(tag: String) {
-        val next = if (selectedTags.contains(tag)) {
-            selectedTags.filter { it != tag }
-        } else {
-            if (selectedTags.size >= 6) {
-                error = nativePhrase("最多选择 6 个标签。", "Select up to 6 tags.")
-                return
-            }
-            selectedTags + tag
+        // 通过共享规则回写标签，保证文章和模板对中文分隔符、去重及历史数据的处理一致。
+        val next = toggleNativeArticleTag(tags, tag)
+        if (next == null) {
+            error = nativePhrase("最多选择 6 个标签。", "Select up to 6 tags.")
+            return
         }
-        tags = next.joinToString(", ")
+        tags = next
         markChanged()
     }
 
@@ -1545,18 +1603,28 @@ internal fun NativeWriteEditorScreen(
         }
     }
 
+    /** 记录用户准备恢复的版本，先说明当前内容会保留在版本历史中。 */
+    fun requestSelectedVersionRestore() {
+        // 预览页版本作为确认快照，避免确认框期间选择变化后恢复到另一条记录。
+        restoreConfirmationVersion = selectedVersion
+    }
+
+    /** 用户确认后恢复历史版本，保留该文章的发布历史并同步刷新版本列表。 */
     fun restoreSelectedVersion() {
+        // 从确认快照读取目标，缺少会话、文章、版本或正在加载时不重复提交。
         val token = session?.accessToken ?: return
         val id = serverId ?: return
-        val version = selectedVersion ?: return
+        val version = restoreConfirmationVersion ?: return
+        if (versionsLoading) return
+        restoreConfirmationVersion = null
         scope.launch {
             versionsLoading = true
             try {
+                // 使用恢复接口的完整文章回包，不能拿旧版本自身的草稿状态作为发布依据。
                 val restored = withContext(Dispatchers.IO) {
                     NativeArticleApi.restoreVersion(token, id, version.summary.id)
                 }
                 applySavedArticle(restored)
-                lastSavedSignature = signature(currentInput())
                 dirty = false
                 selectedVersion = null
                 versions = withContext(Dispatchers.IO) { NativeArticleApi.listVersions(token, id) }
@@ -1564,6 +1632,7 @@ internal fun NativeWriteEditorScreen(
                 message = nativePhrase("历史版本已恢复为新草稿。", "The version was restored as a new draft.")
                 onSaved()
             } catch (exception: Exception) {
+                // 恢复或回读失败时保留页面，显示服务端反馈方便重试。
                 error = exception.message ?: nativePhrase("恢复历史版本失败。", "The version could not be restored.")
             } finally {
                 versionsLoading = false
@@ -1645,7 +1714,6 @@ internal fun NativeWriteEditorScreen(
                     withContext(Dispatchers.IO) { NativeArticleApi.unpublish(token, id) }
                     status = "unpublished"
                     dirty = false
-                    lastSavedSignature = signature(currentInput())
                     removeNativeLocalDraft(context, currentLocalDraftKey())
                     message = nativePhrase("文章已下架。", "Article unpublished.")
                     onSaved()
@@ -1670,9 +1738,11 @@ internal fun NativeWriteEditorScreen(
         }
     }
 
+    /** 打开计划弹窗，并以服务端最近一次确认的时间初始化输入。 */
     fun openScheduleDialog() {
-        schedulePublishAt = schedulePublishAt.ifBlank { "" }
-        scheduleUnpublishAt = scheduleUnpublishAt.ifBlank { "" }
+        // 上次关闭弹窗时未提交的改动不应带入本次编辑。
+        schedulePublishAt = savedSchedulePublishAt
+        scheduleUnpublishAt = savedScheduleUnpublishAt
         scheduleError = null
         scheduleDialogVisible = true
     }
@@ -1712,60 +1782,91 @@ internal fun NativeWriteEditorScreen(
         }
     }
 
+    /** 保存或取消文章发布计划；仅同步计划字段和状态，不能覆盖当前正在编辑的正文。 */
     fun saveSchedule() {
+        // 同一个编辑器只提交一次计划操作，两个空输入仅用于取消已存在的计划。
         val token = session?.accessToken
-        if (token.isNullOrBlank() || scheduleBusy) return
+        if (token.isNullOrBlank() || scheduleBusy || saving) return
+        val requestedPublishAt = schedulePublishAt
+        val requestedUnpublishAt = scheduleUnpublishAt
+        if (requestedPublishAt.isBlank() && requestedUnpublishAt.isBlank() &&
+            savedSchedulePublishAt.isBlank() && savedScheduleUnpublishAt.isBlank()
+        ) {
+            scheduleError = nativePhrase(
+                "请至少设置发布时间或下线时间。",
+                "Set at least a publish or unpublish time.",
+            )
+            return
+        }
+        scheduleBusy = true
+        scheduleError = null
         scope.launch {
-            scheduleBusy = true
-            scheduleError = null
             try {
+                // 日期按设备时区转换，格式无效时保留输入且不发计划请求。
+                val publishAt = scheduleInstantOrNull(requestedPublishAt)
+                val unpublishAt = scheduleInstantOrNull(requestedUnpublishAt)
+                if ((requestedPublishAt.isNotBlank() && publishAt == null) ||
+                    (requestedUnpublishAt.isNotBlank() && unpublishAt == null)
+                ) return@launch
+
+                // 先保存最新正文，发布检查才能基于服务端收到的实际内容。
                 val actionInput = currentInputForAction() ?: return@launch
-                val requestedPublishAt = schedulePublishAt
-                val requestedUnpublishAt = scheduleUnpublishAt
                 val id = if (dirty || serverId == null) {
                     saveDraft(showMessage = false, manual = true, inputOverride = actionInput)?.id ?: return@launch
                 } else {
                     serverId ?: return@launch
                 }
-                schedulePublishAt = requestedPublishAt
-                scheduleUnpublishAt = requestedUnpublishAt
-                val publishAt = scheduleInstantOrNull(schedulePublishAt)
-                val unpublishAt = scheduleInstantOrNull(scheduleUnpublishAt)
-                if (schedulePublishAt.isNotBlank() && publishAt == null || scheduleUnpublishAt.isNotBlank() && unpublishAt == null) return@launch
-                withContext(Dispatchers.IO) {
+                val scheduled = withContext(Dispatchers.IO) {
                     NativeArticleApi.scheduleArticle(token, id, publishAt, unpublishAt)
                 }
+                // 计划接口只负责更新状态和计划字段，正文、标题、分类及标签继续使用当前编辑状态。
+                status = scheduled.status
+                confirmedNeverPublishedDraft = scheduled.neverPublishedDraft
+                savedSchedulePublishAt = scheduled.publishAt.orEmpty()
+                savedScheduleUnpublishAt = scheduled.unpublishAt.orEmpty()
+                scheduleError = scheduled.scheduleError
                 scheduleDialogVisible = false
-                message = if (publishAt == null && unpublishAt == null) {
+                message = scheduled.scheduleError ?: if (publishAt == null && unpublishAt == null) {
                     nativePhrase("文章发布计划已取消", "Publishing schedule canceled")
                 } else {
                     nativePhrase("文章发布计划已保存", "Publishing schedule saved")
                 }
                 onSaved()
+            } catch (exception: CancellationException) {
+                // 页面退出时终止等待，重新进入后从服务端读取实际计划。
+                throw exception
             } catch (exception: Exception) {
+                // 失败时保留弹窗输入，便于校正时间或重试。
                 scheduleError = exception.message ?: nativePhrase(
                     "发布计划保存失败，请稍后重试。",
                     "The publishing schedule could not be saved. Try again later.",
                 )
             } finally {
+                // 无论保存结果如何，结束本次提交的按钮锁定。
                 scheduleBusy = false
             }
         }
     }
 
+    /** 恢复上一步源码正文和格式，现有状态留给重做。 */
     fun undoContent() {
+        // 取出完整快照，先还原格式再通知自动保存。
         val previous = undoStack.lastOrNull() ?: return
         undoStack = undoStack.dropLast(1)
-        redoStack = (redoStack + content).takeLast(80)
-        content = previous
+        redoStack = (redoStack + NativeEditorSourceState(content, contentFormat)).takeLast(80)
+        content = previous.content
+        contentFormat = previous.format
         markChanged()
     }
 
+    /** 恢复下一步源码正文和格式，现有状态留给撤销。 */
     fun redoContent() {
+        // 格式需要随正文一起前进，避免重做生成未加锁的旧标记。
         val next = redoStack.lastOrNull() ?: return
         redoStack = redoStack.dropLast(1)
-        undoStack = (undoStack + content).takeLast(80)
-        content = next
+        undoStack = (undoStack + NativeEditorSourceState(content, contentFormat)).takeLast(80)
+        content = next.content
+        contentFormat = next.format
         markChanged()
     }
 
@@ -1942,40 +2043,40 @@ internal fun NativeWriteEditorScreen(
         linkUrl = ""
     }
 
+    /** 打开源码资源弹窗，并记住点击工具栏时的正文选区。 */
     fun openResourceDialog() {
+        // 可视编辑器直接持有 DOM 选区，只有源码模式需要保存字符位置。
         resourceSelection = content.selection
         resourcePoints = "10"
+        resourceError = null
         resourceDialogVisible = true
     }
 
+    /** 按当前源码格式插入资源标记，保留弹窗打开时选中的内容。 */
     fun insertResourceBlock() {
+        // 与可视编辑及服务端保持相同的兑换值范围。
         val points = resourcePoints.trim().toIntOrNull()
         if (points == null || points !in 1..10000) {
-            error = nativePhrase("积分必须是 1 到 10000 的整数。", "Points must be an integer from 1 to 10000.")
+            resourceError = nativePhrase("积分必须是 1 到 10000 的整数。", "Points must be an integer from 1 to 10000.")
             return
         }
-        if (visualEditor && resourceSelection == null) {
-            val body = visualSelectionHtml.trim().ifBlank {
-                "<p>${nativePhrase("在这里输入资源内容", "Enter resource content here")}</p>"
-            }
-            queueVisualInsert("<resource-block data-points=\"$points\">$body</resource-block>")
-            visualSelectionHtml = ""
-            resourceDialogVisible = false
-            return
-        }
+        // HTML 与 Markdown 保存不同标记，但都以打开弹窗时的选区为准。
         val selection = resourceSelection
         val target = selection?.let { content.copy(selection = it) } ?: content
         val (start, end) = target.selectionBounds()
-        val selected = target.text.substring(start, end).trim()
+        val placeholder = nativePhrase("在这里输入资源内容", "Enter resource content here")
         val replacement = if (contentFormat == "html") {
-            val body = selected.ifBlank {
-                "<p>${nativePhrase("在这里输入资源内容", "Enter resource content here")}</p>"
-            }
+            val body = target.text.substring(start, end).trim().ifBlank { "<p>$placeholder</p>" }
             "<resource-block data-points=\"$points\">$body</resource-block>"
         } else {
-            val body = selected.ifBlank { nativePhrase("在这里输入资源内容", "Enter resource content here") }
-            ":::resource{points=$points}\n$body\n:::"
+            nativeMarkdownResourceInsertion(target.text, start, end, points, placeholder)
         }
+        // 文档语法不能保护指定选区时留在弹窗内提示，不提交任何正文变更。
+        if (replacement == null) {
+            resourceError = nativePhrase("当前选区不能插入积分资源，正文未修改。", "A point resource cannot be inserted at this selection. The content was kept.")
+            return
+        }
+        // 通过源码编辑历史提交，取消弹窗不会改动正文。
         updateContent(replaceSelectedText(target, replacement))
         resourceDialogVisible = false
     }
@@ -2297,20 +2398,11 @@ internal fun NativeWriteEditorScreen(
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(nativePhrase("正文格式", "Body format"), color = HlovetUi.muted, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
+                            // 格式选择和可视入口共用转换，防止只改格式字段而公开积分正文。
                             FilterChip(
                                 selected = contentFormat == "markdown",
-                                onClick = {
-                                    scope.launch {
-                                        val actionInput = currentInputForAction() ?: return@launch
-                                        if (contentFormat == "html") {
-                                            updateContent(TextFieldValue(nativeHtmlToMarkdown(actionInput.content)))
-                                        }
-                                        contentFormat = "markdown"
-                                        visualEditor = false
-                                        markChanged()
-                                        message = nativePhrase("已将 HTML 转换为 Markdown，请检查后保存。", "HTML was converted to Markdown. Review it before saving.")
-                                    }
-                                },
+                                onClick = { scope.launch { switchContentEditor("markdown", openVisual = false) } },
+                                enabled = !switchingFormat,
                                 label = { Text("Markdown", fontSize = 12.sp) },
                                 border = null,
                                 colors = editorChipColors(),
@@ -2318,7 +2410,10 @@ internal fun NativeWriteEditorScreen(
                             Spacer(Modifier.width(7.dp))
                             FilterChip(
                                 selected = contentFormat == "html",
-                                onClick = { contentFormat = "html"; markChanged() },
+                                onClick = {
+                                    if (contentFormat != "html") scope.launch { switchContentEditor("html", openVisual = false) }
+                                },
+                                enabled = !switchingFormat,
                                 label = { Text("HTML", fontSize = 12.sp) },
                                 border = null,
                                 colors = editorChipColors(),
@@ -2339,32 +2434,19 @@ internal fun NativeWriteEditorScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(nativePhrase("编辑方式", "Editing mode"), color = HlovetUi.muted, fontSize = 12.sp)
+                            // 源码读取实时 HTML；从 Markdown 进入可视模式则先完成受保护的格式转换。
                             FilterChip(
                                 selected = !visualEditor,
-                                onClick = {
-                                    scope.launch {
-                                        if (currentInputForAction() != null) visualEditor = false
-                                    }
-                                },
+                                onClick = { scope.launch { switchContentEditor(contentFormat, openVisual = false) } },
+                                enabled = !switchingFormat,
                                 label = { Text(nativePhrase("源码", "Source"), fontSize = 12.sp) },
                                 border = null,
                                 colors = editorChipColors(),
                             )
                             FilterChip(
                                 selected = visualEditor,
-                                onClick = {
-                                    if (!visualEditor) {
-                                        if (contentFormat == "markdown") {
-                                            val rendered = previewMarkdownRenderer.render(previewMarkdownParser.parse(content.text))
-                                            updateContent(TextFieldValue(sanitizeNativeArticleHtml(rendered)))
-                                            contentFormat = "html"
-                                            markChanged()
-                                        } else {
-                                            updateContent(TextFieldValue(sanitizeNativeArticleHtml(content.text)))
-                                        }
-                                        visualEditor = true
-                                    }
-                                },
+                                onClick = { scope.launch { switchContentEditor("html", openVisual = true) } },
+                                enabled = !switchingFormat,
                                 label = {
                                     Text(
                                         if (contentFormat == "markdown") {
@@ -2494,19 +2576,10 @@ internal fun NativeWriteEditorScreen(
                                 content = content.text,
                                 onContentChange = { html ->
                                     if (html != content.text) {
-                                        undoStack = (undoStack + content).takeLast(80)
-                                        redoStack = emptyList()
-                                        content = TextFieldValue(html)
-                                        markChanged()
+                                        updateContent(TextFieldValue(html))
                                         // 附件插入的内部同步不应让成功反馈在用户看见前消失。
                                         visualInsertFeedback?.let { feedback -> message = feedback; visualInsertFeedback = null }
                                     }
-                                },
-                                onResourceRequest = { selectedHtml ->
-                                    resourceSelection = null
-                                    visualSelectionHtml = selectedHtml
-                                    resourcePoints = "10"
-                                    resourceDialogVisible = true
                                 },
                                 onAiRequest = { selectedText -> openAiAssistant(selectedText) },
                                 onAttachmentRequest = {
@@ -2596,8 +2669,8 @@ internal fun NativeWriteEditorScreen(
                         OutlinedTextField(
                             value = tags,
                             onValueChange = {
-                                val next = it.split(',', '，', '、').map(String::trim).filter(String::isNotBlank).distinct()
-                                if (next.size <= 6) {
+                                // 输入框沿用模板的历史超限兼容规则，避免重复标签或中文分隔符绕过上限。
+                                if (canUpdateNativeArticleTags(tags, it)) {
                                     tags = it
                                     markChanged()
                                 } else {
@@ -2891,6 +2964,8 @@ internal fun NativeWriteEditorScreen(
                         singleLine = true,
                         colors = editorFieldColors(),
                     )
+                    // 校验失败时在弹窗中显示，避免提示被外层编辑页遮住。
+                    resourceError?.let { Text(it, color = HlovetUi.secondaryAccent, fontSize = 12.sp) }
                 }
             },
             dismissButton = {
@@ -3030,7 +3105,7 @@ internal fun NativeWriteEditorScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = ::saveSchedule, enabled = !scheduleBusy) {
+                TextButton(onClick = ::saveSchedule, enabled = !scheduleBusy && !saving) {
                     Text(
                         if (scheduleBusy) nativePhrase("保存中…", "Saving...") else nativePhrase("确定", "Confirm"),
                         color = HlovetUi.accent,
@@ -3059,7 +3134,7 @@ internal fun NativeWriteEditorScreen(
             mediaSession = session,
             mediaAttachments = uploadedAttachments,
             onSelect = ::selectVersion,
-            onRestore = ::restoreSelectedVersion,
+            onRestore = ::requestSelectedVersionRestore,
             onDismiss = {
                 if (!versionsLoading) {
                     versionsVisible = false
@@ -3067,6 +3142,32 @@ internal fun NativeWriteEditorScreen(
                 }
             },
             onBackToList = { selectedVersion = null },
+        )
+    }
+    restoreConfirmationVersion?.let { version ->
+        HlovetAlertDialog(
+            onDismissRequest = { restoreConfirmationVersion = null },
+            title = { Text(nativePhrase("恢复历史版本", "Restore historical version")) },
+            text = {
+                Text(
+                    nativePhrase(
+                        "确定恢复到版本 ${version.summary.versionNumber} 吗？当前内容会先保留在版本历史中。",
+                        "Restore version ${version.summary.versionNumber}? Current content will remain in version history.",
+                    ),
+                    color = HlovetUi.muted,
+                    fontSize = 12.sp,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { restoreConfirmationVersion = null }, enabled = !versionsLoading) {
+                    Text(nativePhrase("取消", "Cancel"))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = ::restoreSelectedVersion, enabled = !versionsLoading) {
+                    Text(nativePhrase("确认恢复", "Restore"), color = HlovetUi.accent)
+                }
+            },
         )
     }
 }
@@ -3327,7 +3428,7 @@ private data class NativePreviewViewState(var html: String? = null, var appearan
 private class NativeArticleEditorBridge(
     private val webView: WebView,
     private val onContentChange: (String) -> Unit,
-    private val onResourceRequest: (String) -> Unit,
+    private val onResourceRequest: (Int?) -> Unit,
     private val onAiRequest: (String) -> Unit,
     private val onAttachmentRequest: () -> Unit,
     private val onClipboardFile: (NativeUploadFile, (Boolean) -> Unit) -> Unit,
@@ -3355,18 +3456,28 @@ private class NativeArticleEditorBridge(
         }
     }
 
+    /** 回传 generation 对应的编辑正文 html；已经被外部替换的旧正文不能覆盖当前草稿。 */
     @JavascriptInterface
-    fun onContentChanged(html: String) {
+    fun onContentChanged(html: String, generation: Int) {
         webView.post {
+            // DOM 防抖和 Kotlin 回调分别排队，两者都可能迟于外部版本载入。
+            val state = webView.tag as? NativeRichEditorViewState ?: return@post
+            if (state.contentGeneration != generation) return@post
             val sanitized = sanitizeNativeArticleHtml(html)
-            (webView.tag as? NativeRichEditorViewState)?.content = sanitized
+            state.editorContent = sanitized
             onContentChange(sanitized)
         }
     }
 
+    /** 打开 generation 对应的积分资源弹窗，currentPoints 为 0 表示新资源。 */
     @JavascriptInterface
-    fun onResourceRequested(selectedHtml: String) {
-        webView.post { onResourceRequest(selectedHtml) }
+    fun onResourceRequested(currentPoints: Int, generation: Int) {
+        // 原选区和待改节点留在 WebView；旧正文排队中的弹窗请求不再打开。
+        webView.post {
+            if ((webView.tag as? NativeRichEditorViewState)?.contentGeneration == generation) {
+                onResourceRequest(currentPoints.takeIf { it in 1..10000 })
+            }
+        }
     }
 
     @JavascriptInterface
@@ -3484,21 +3595,37 @@ private class NativeArticleEditorBridge(
 
 internal data class NativeRichEditorInsertRequest(val nonce: Int, val html: String)
 
-/** 分别记录编辑正文、插入请求和已应用外观，主题更新不替换正文或重复插入内容。 */
+/** 区分宿主参数和已读到的 WebView 正文；仅外部替换推进正文代次。 */
 private data class NativeRichEditorViewState(
-    var content: String,
+    var editorContent: String,
+    var hostContent: String = editorContent,
+    var contentGeneration: Int = 0,
+    var pageReady: Boolean = false,
     var lastInsertNonce: Int = -1,
     var appearance: NativeArticleWebAppearance? = null,
 )
 
+/** 把 state 中已净化的外部正文和对应代次一起送入当前编辑页。 */
+private fun WebView.replaceNativeEditorBody(state: NativeRichEditorViewState) {
+    // JS 替换正文的同时作废旧选区和历史，新旧回报通过代次区分。
+    evaluateJavascript(
+        "window.setEditorContent(${JSONObject.quote(state.editorContent)}, ${state.contentGeneration});",
+        null,
+    )
+}
+
+/** 读取 webView 当前可保存的净正文；尚未就绪或请求期间切换正文时拒绝旧快照。 */
 private suspend fun readNativeEditorContent(webView: WebView): String =
     suspendCancellableCoroutine { continuation ->
         webView.post {
+            // 快照和防抖分别回传，先记住读取时的正文代次，再同步比较用的缓存。
             if (continuation.isActive) {
-                webView.evaluateJavascript("window.readEditorContent ? window.readEditorContent() : null;") { raw ->
+                val state = webView.tag as? NativeRichEditorViewState
+                val generation = state?.contentGeneration ?: 0
+                webView.evaluateJavascript("window.readEditorContent ? window.readEditorContent($generation) : null;") { raw ->
                     val value = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull()
                     if (!continuation.isActive) return@evaluateJavascript
-                    if (value == null) {
+                    if (value == null || state == null || webView.tag !== state || generation != state.contentGeneration) {
                         continuation.resumeWith(
                             Result.failure(
                                 IllegalStateException(
@@ -3507,20 +3634,21 @@ private suspend fun readNativeEditorContent(webView: WebView): String =
                             ),
                         )
                     } else {
-                        continuation.resumeWith(Result.success(sanitizeNativeArticleHtml(value)))
+                        val sanitized = sanitizeNativeArticleHtml(value)
+                        state.editorContent = sanitized
+                        continuation.resumeWith(Result.success(sanitized))
                     }
                 }
             }
         }
     }
 
-/** 通过本地页面编辑 content 并实时同步账号外观；回调处理正文/工具操作，媒体和系统文件始终由受控原生流程消费。 */
+/** 通过本地页面编辑 content 并同步账号外观；共用链接与积分资源弹窗，正文及文件结果经对应回调交回宿主。 */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun NativeRichEditorWebView(
     content: String,
     onContentChange: (String) -> Unit,
-    onResourceRequest: (String) -> Unit,
     onAiRequest: ((String) -> Unit)? = null,
     onAttachmentRequest: (() -> Unit)? = null,
     onClipboardFile: (NativeUploadFile, (Boolean) -> Unit) -> Unit = { _, complete -> complete(false) },
@@ -3536,7 +3664,6 @@ internal fun NativeRichEditorWebView(
     // 回调和附件身份采用实时值，重新组合不重建编辑页或覆盖用户选区。
     val scope = rememberCoroutineScope()
     val latestOnContentChange = rememberUpdatedState(onContentChange)
-    val latestOnResourceRequest = rememberUpdatedState(onResourceRequest)
     val latestOnAiRequest = rememberUpdatedState(onAiRequest)
     val latestOnAttachmentRequest = rememberUpdatedState(onAttachmentRequest)
     val latestOnClipboardFile = rememberUpdatedState(onClipboardFile)
@@ -3551,6 +3678,11 @@ internal fun NativeRichEditorWebView(
     var linkDialogVisible by remember { mutableStateOf(false) }
     var linkValue by remember { mutableStateOf("") }
     var linkError by remember { mutableStateOf<String?>(null) }
+    // 文章与模板使用相同的资源操作；只让 WebView 持有原位修改所需的节点和选区。
+    var resourceValue by remember { mutableStateOf<String?>(null) }
+    var editingResource by remember { mutableStateOf(false) }
+    var resourceError by remember { mutableStateOf<String?>(null) }
+    var applyingResource by remember { mutableStateOf(false) }
     val initialContent = remember { sanitizeNativeArticleHtml(content) }
     val editorLocale = NativeI18n.locale
     val editorPage = remember(initialContent, editorLocale, onAiRequest != null, onAttachmentRequest != null) {
@@ -3621,12 +3753,17 @@ internal fun NativeRichEditorWebView(
                     // 默认网络路径被客户端全部拦截，只有已确认的文章媒体由原生有界加载。
                     settings.blockNetworkLoads = false
                     webViewClient = object : NativeEditorAttachmentWebViewClient(context, { latestMediaSession.value }, { latestMediaAttachments.value }) {
-                        /** 本地编辑页就绪后应用最新外观并安装代码高亮，不重载正文或加载外部脚本。 */
+                        /** 当前 view 就绪后载入尚未投递的正文，安装本地外观和代码高亮。 */
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            // 初始加载期间账号配置也可能变化，不能把最初的主题留在页面里。
+                            // 启动期间到达的新正文需等编辑脚本可用，普通外观变更不替换正文。
                             val editor = view ?: return
+                            val state = editor.tag as? NativeRichEditorViewState
+                            if (state != null && !state.pageReady) {
+                                state.pageReady = true
+                                if (state.contentGeneration > 0) editor.replaceNativeEditorBody(state)
+                            }
                             editor.applyNativeArticleAppearance(latestAppearance.value)
-                            (editor.tag as? NativeRichEditorViewState)?.appearance = latestAppearance.value
+                            state?.appearance = latestAppearance.value
                             editor.installNativeEditorSyntaxHighlight()
                         }
                     }
@@ -3634,7 +3771,14 @@ internal fun NativeRichEditorWebView(
                         NativeArticleEditorBridge(
                             webView = this,
                             onContentChange = { html -> latestOnContentChange.value(html) },
-                            onResourceRequest = { selectedHtml -> latestOnResourceRequest.value(selectedHtml) },
+                            onResourceRequest = { currentPoints ->
+                                // 提交期间不切换弹窗对应的正文目标。
+                                if (!applyingResource) {
+                                    editingResource = currentPoints != null
+                                    resourceValue = (currentPoints ?: 10).toString()
+                                    resourceError = null
+                                }
+                            },
                             onAiRequest = { selectedText -> latestOnAiRequest.value?.invoke(selectedText) },
                             onAttachmentRequest = { latestOnAttachmentRequest.value?.invoke() },
                             onClipboardFile = { file, complete -> latestOnClipboardFile.value(file, complete) },
@@ -3670,6 +3814,10 @@ internal fun NativeRichEditorWebView(
                     loadDataWithBaseURL("https://editor.invalid/", editorPage, "text/html", "UTF-8", null)
                 }
             },
+            onRelease = { view ->
+                // 离开当前编辑页后，已排队的正文回报和弹窗请求不再同步至宿主。
+                view.tag = null
+            },
             update = { view ->
                 val state = (view.tag as? NativeRichEditorViewState)
                     ?: NativeRichEditorViewState(content).also { view.tag = it }
@@ -3678,13 +3826,15 @@ internal fun NativeRichEditorWebView(
                     view.applyNativeArticleAppearance(appearance)
                     state.appearance = appearance
                 }
-                if (state.content != content) {
+                // 仅响应宿主真正变更的参数。保存快照回填或 HTML 序列化差异不是外部替换。
+                if (state.hostContent != content) {
+                    state.hostContent = content
                     val sanitized = sanitizeNativeArticleHtml(content)
-                    state.content = sanitized
-                    view.evaluateJavascript(
-                        "window.setEditorContent(${JSONObject.quote(sanitized)});",
-                        null,
-                    )
+                    if (state.editorContent != sanitized) {
+                        state.editorContent = sanitized
+                        state.contentGeneration += 1
+                        if (state.pageReady) view.replaceNativeEditorBody(state)
+                    }
                 }
                 val insertRequest = visualInsertRequest
                 if (insertRequest != null && state.lastInsertNonce != insertRequest.nonce) {
@@ -3702,6 +3852,54 @@ internal fun NativeRichEditorWebView(
         onDispose {
             if (currentView != null) editorSnapshot?.detach(currentView)
         }
+    }
+    // 原生积分弹窗只提交范围内的数值；已失效选区不降级为插入新资源。
+    resourceValue?.let { value ->
+        HlovetAlertDialog(
+            onDismissRequest = { if (!applyingResource) resourceValue = null },
+            icon = { Icon(Icons.Filled.MonetizationOn, contentDescription = null) },
+            title = {
+                Text(if (editingResource) nativePhrase("修改兑换积分", "Edit point cost") else nativePhrase("插入积分资源", "Insert point resource"))
+            },
+            text = {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { resourceValue = it.filter { digit -> digit in '0'..'9' }.take(5); resourceError = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(nativePhrase("兑换积分", "Points required")) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    enabled = !applyingResource,
+                    isError = resourceError != null,
+                    supportingText = resourceError?.let { message -> { Text(message) } },
+                    colors = editorFieldColors(),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = !applyingResource, onClick = {
+                    // WebView 成功提交才关窗，避免把失效选区误报为插入成功。
+                    val points = value.toIntOrNull()
+                    val view = editorWebView
+                    if (points == null || points !in 1..10000) {
+                        resourceError = nativePhrase("积分必须是 1 到 10000 的整数。", "Points must be an integer from 1 to 10000.")
+                    } else if (view != null) {
+                        applyingResource = true
+                        view.evaluateJavascript("window.applyEditorResource($points);", { applied ->
+                            applyingResource = false
+                            if (resourceValue != null && editorWebView === view) {
+                                when (applied) {
+                                    "true" -> resourceValue = null
+                                    "\"overlap\"" -> resourceError = nativePhrase("选区跨越已有积分资源，请重新选择。", "The selection crosses an existing resource. Select again.")
+                                    "\"structure\"" -> resourceError = nativePhrase("不能用积分资源替换列表项的起始段落或跨列表项包裹。", "A point resource cannot replace a list item's first paragraph or span list items.")
+                                    else -> resourceError = nativePhrase("原选区已变化，请关闭后重新选择。", "The selection changed. Close this dialog and select it again.")
+                                }
+                            }
+                        })
+                    }
+                }) { Text(if (editingResource) nativePhrase("保存", "Save") else nativePhrase("插入", "Insert")) }
+            },
+            dismissButton = { TextButton(onClick = { resourceValue = null }, enabled = !applyingResource) { Text(nativePhrase("取消", "Cancel")) } },
+        )
     }
     if (linkDialogVisible) {
         HlovetAlertDialog(
@@ -3916,6 +4114,8 @@ internal fun buildNativeRichEditorHtml(
           var timer = 0;
           var savedRange = null;
           var linkTarget = null;
+          var resourceTarget = null;
+          var contentGeneration = 0;
           var requestedFontSize = '14px';
           // 可视编辑统一维护有界历史，避免原生命令与直接 DOM 修改各自撤销。
           var editorHistory = [];
@@ -3942,13 +4142,14 @@ internal fun buildNativeRichEditorHtml(
           function report(kind, recordHistory) {
             // 历史不能跟随桥接延迟，否则连续点击工具会覆盖彼此的撤销点；纯通知路径不重新克隆正文。
             if (recordHistory !== false) {
+              resourceTarget = null;
               historyDirty = true;
               recordEditorHistory(kind || 'action');
             }
             window.clearTimeout(timer);
             timer = window.setTimeout(function() {
-               var html = serializedEditorHtml();
-              if (window.NativeEditor) window.NativeEditor.onContentChanged(html);
+              var html = serializedEditorHtml();
+              if (window.NativeEditor) window.NativeEditor.onContentChanged(html, contentGeneration);
             }, 120);
           }
           function focusEditor() { if (savedRange) restoreSelection(); else editor.focus(); }
@@ -3959,14 +4160,6 @@ internal fun buildNativeRichEditorHtml(
             if (!editor.contains(range.commonAncestorContainer)) return null;
             savedRange = range.cloneRange();
             return range;
-          }
-          function selectedHtml() {
-            var range = captureSelection();
-            if (!range || range.collapsed) return '';
-            var wrapper = document.createElement('div');
-            wrapper.appendChild(range.cloneContents());
-            if (window.HlovetSyntax) window.HlovetSyntax.stripEditorArtifacts(wrapper);
-            return wrapper.innerHTML;
           }
           function selectedText() {
             var range = captureSelection();
@@ -4353,12 +4546,13 @@ internal fun buildNativeRichEditorHtml(
             if (backward && selection.setBaseAndExtent) selection.setBaseAndExtent(range.endContainer, range.endOffset, range.startContainer, range.startOffset);
             savedRange = range.cloneRange();
           }
-          // 按 direction 撤销或重做一步；越界时不调用浏览器的另一套原生历史。
+          // 结束可能漏发 compositionend 的输入法事务，供撤销及结构化工具使用。
           function finishEditorCompositionForHistory() {
             // 旧版 Android WebView 可能在硬件文本输入后遗漏 compositionend，工具栏操作仍需先收口正文。
             historyComposing = false;
             historyInputGroup = '';
           }
+          // 按 direction 撤销或重做一步；越界时不调用浏览器的另一套原生历史。
           function travelEditorHistory(direction) {
             // 未完成的输入先入栈，避免工具栏与快捷键走不同顺序。
             var wasComposing = historyComposing;
@@ -4375,6 +4569,7 @@ internal fun buildNativeRichEditorHtml(
               historyIndex = next;
               var state = editorHistory[historyIndex];
               linkTarget = null;
+              resourceTarget = null;
               formatTarget = null;
               editor.innerHTML = state.html;
               prepareTaskItems();
@@ -4911,16 +5106,42 @@ internal fun buildNativeRichEditorHtml(
             var button = document.getElementById(id);
             if (button) button.addEventListener('mousedown', function(event) { event.preventDefault(); });
           });
-          document.getElementById('insert-resource').addEventListener('click', function() {
-            captureSelection();
-            requestBridge('onResourceRequested', selectedHtml());
-          });
+          // 仅当两个选区端点都在同一资源中才返回编辑目标；普通正文或跨资源选区返回 null。
+          function selectedEditorResource(range) {
+            // 选中整块资源与在资源正文内落光标是同一种编辑操作。
+            if (!range) return null;
+            var node = range.startContainer;
+            var element = node.nodeType === 1 ? node : node.parentElement;
+            var resource = element && element.closest('resource-block');
+            if (resource && editor.contains(resource) && resource.contains(range.endContainer)) return resource;
+            if (node === range.endContainer && range.endOffset === range.startOffset + 1) {
+              var child = node.childNodes[range.startOffset];
+              if (child && child.nodeType === 1 && child.matches('resource-block')) return child;
+            }
+            return null;
+          }
+          // 记录打开弹窗时的选择；原生弹窗抢占焦点后不再从浏览器读取临时光标。
+          function openEditorResource() {
+            // 首次未点正文时明确使用当前文末；离开弹窗时不能以新光标代替旧选区。
+            var range = captureSelection() || savedRange;
+            if (!range || !editor.contains(range.commonAncestorContainer)) {
+              range = document.createRange();
+              range.selectNodeContents(editor);
+              range.collapse(false);
+            }
+            var existing = selectedEditorResource(range);
+            resourceTarget = { range: range.cloneRange(), existing: existing };
+            var points = existing ? Number(existing.getAttribute('data-points')) : 0;
+            if (existing && (!Number.isInteger(points) || points < 1 || points > 10000)) points = 10;
+            if (window.NativeEditor && window.NativeEditor.onResourceRequested) {
+              window.NativeEditor.onResourceRequested(points, contentGeneration);
+            }
+          }
+          document.getElementById('insert-resource').addEventListener('click', openEditorResource);
           document.getElementById('remove-resource').addEventListener('click', editorHistoryAction(function() {
             // 资源解包只改变当前资源边界，历史保留其完整属性以便重做。
-            var range = captureSelection();
-            var node = range && (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement);
-            var resource = node && node.closest('resource-block');
-            if (resource && editor.contains(resource)) {
+            var resource = selectedEditorResource(captureSelection() || savedRange);
+            if (resource) {
               resource.replaceWith.apply(resource, Array.prototype.slice.call(resource.childNodes));
               report();
             }
@@ -5086,11 +5307,14 @@ internal fun buildNativeRichEditorHtml(
             }
             event.preventDefault();
           });
-          window.setEditorContent = function(value) {
+          // 用外部净正文 value 建立新基线，generation 用于丢弃切换前已发出的回报。
+          window.setEditorContent = function(value, generation) {
             // 外部源码切换和回读后重新安装任务边界，并清空旧正文的撤销分支。
             window.clearTimeout(timer);
+            if (Number.isInteger(generation)) contentGeneration = generation;
             savedRange = null;
             linkTarget = null;
+            resourceTarget = null;
             formatTarget = null;
             editor.innerHTML = value;
             prepareTaskItems();
@@ -5099,13 +5323,107 @@ internal fun buildNativeRichEditorHtml(
             resetEditorHistory();
             updateToolbarState();
           };
+          // 立即回传当前正文并返回净 HTML，不建立新历史或更换正在编辑的代次。
           window.syncEditorContent = function() {
+            // 主动回传和普通防抖通知使用同一代次，防止替换前的报告污染新草稿。
             var html = serializedEditorHtml();
-            if (window.NativeEditor) window.NativeEditor.onContentChanged(html);
+            if (window.NativeEditor) window.NativeEditor.onContentChanged(html, contentGeneration);
             return html;
           };
-          window.readEditorContent = function() {
+          // 返回 generation 的净正文；请求对应的外部正文尚未载入时返回 null。
+          window.readEditorContent = function(generation) {
+            // 等待页面期间原生可能已切换草稿，读取不得把初始 HTML 当作新草稿保存。
+            if (Number.isInteger(generation) && contentGeneration !== generation) return null;
             return serializedEditorHtml();
+          };
+          // 在 range 光标处插入空资源；表格整体保留，代码块中段按原语言拆成两块。
+          function insertEmptyEditorResource(range, resource) {
+            // 表格内容与行列结构共用一个原子位置，不能把资源节点插进单元格并截断布局。
+            var node = range.startContainer;
+            var element = node.nodeType === 1 ? node : node.parentElement;
+            var table = element.closest('table');
+            if (table) { table.after(resource); return; }
+            // 代码卡片的按钮、状态和高亮是展示层；仅按实际代码文本和原语言拆分。
+            var pre = element.closest('pre');
+            if (!pre) { range.insertNode(resource); return; }
+            var card = pre.closest('.native-code-card') || pre;
+            var code = pre.querySelector('code');
+            if (!code || !code.contains(node)) { card.after(resource); return; }
+            var prefix = document.createRange();
+            prefix.selectNodeContents(code);
+            prefix.setEnd(node, range.startOffset);
+            var offset = prefix.toString().length;
+            var source = code.textContent;
+            if (!offset) { card.before(resource); return; }
+            if (offset >= source.length) { card.after(resource); return; }
+            var nextPre = pre.cloneNode(false);
+            var nextCode = code.cloneNode(false);
+            nextCode.textContent = source.slice(offset);
+            nextPre.appendChild(nextCode);
+            code.textContent = source.slice(0, offset);
+            card.after(resource, nextPre);
+            ensureNativeCodeCard(nextPre);
+            if (window.HlovetSyntax) window.HlovetSyntax.refreshEditor(editor);
+          }
+          // 按 points 修改或创建资源；返回 true、跨资源 overlap、列表结构不允许 structure 或目标失效 false。
+          window.applyEditorResource = function(points) {
+            // 一次打开只允许成功提交一次；正文替换、历史切换和异步插入都会撤销旧目标。
+            var target = resourceTarget;
+            resourceTarget = null;
+            if (!Number.isInteger(points) || points < 1 || points > 10000 ||
+                !target || !editor.contains(target.range.commonAncestorContainer) ||
+                (target.existing && !editor.contains(target.existing))) return false;
+            var range = target.range;
+            var selectedBlocks = null;
+            if (!target.existing && !range.collapsed) {
+              // PC 按块包裹，不能截断行内样式或拆坏列表、任务卡和表格内部结构。
+              var parent = range.commonAncestorContainer;
+              if (parent.nodeType !== 1) parent = parent.parentElement;
+              while (parent !== editor && !parent.matches('blockquote, ul, ol, li, li[data-type="taskItem"] > div')) {
+                parent = parent.parentElement;
+              }
+              // PC 的列表项必须保留起始段落。选区跨列表项时不隐式把整个列表设为付费。
+              if (parent.matches('ul, ol, li[data-type="taskItem"]')) return 'structure';
+              selectedBlocks = Array.prototype.filter.call(parent.childNodes, function(node) {
+                return range.intersectsNode(node);
+              });
+              if (!selectedBlocks.length) return false;
+              if (parent.matches('li, li[data-type="taskItem"] > div') &&
+                  (selectedBlocks[0].nodeType !== 1 || selectedBlocks.indexOf(parent.firstElementChild) >= 0)) return 'structure';
+              if (selectedBlocks.some(function(node) {
+                return node.nodeType === 1 && (node.matches('resource-block') || node.querySelector('resource-block'));
+              })) return 'overlap';
+            }
+            if (!target.existing && !selectedBlocks && selectedEditorResource(range)) return 'overlap';
+            savedRange = range;
+            restoreSelection();
+            // 一个积分编辑动作对应一个撤销点，正文通过现有净化桥回传给文章或模板。
+            return editorHistoryAction(function() {
+              if (target.existing) {
+                target.existing.setAttribute('data-points', points);
+              } else {
+                var resource = document.createElement('resource-block');
+                resource.setAttribute('data-points', points);
+                if (selectedBlocks) {
+                  selectedBlocks[0].before(resource);
+                  selectedBlocks.forEach(function(block) { resource.appendChild(block); });
+                  range.selectNodeContents(resource);
+                } else {
+                  var paragraph = document.createElement('p');
+                  paragraph.appendChild(document.createElement('br'));
+                  resource.appendChild(paragraph);
+                  insertEmptyEditorResource(range, resource);
+                  range.selectNodeContents(paragraph);
+                }
+                range.collapse(true);
+                var selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+                savedRange = range.cloneRange();
+              }
+              report();
+              return true;
+            })();
           };
           // 把验证后的 value 链接应用到先前选区；修改、插入均作为独立撤销步骤。
           window.applyEditorLink = editorHistoryAction(function(value) {
@@ -5152,7 +5470,7 @@ internal fun buildNativeRichEditorHtml(
              formatTarget = null;
             report();
           });
-          // 将已清洗的 value 插入保存选区，供资源、附件、AI 和粘贴共用一次历史事务。
+          // 将已清洗的 value 插入保存选区，供附件、AI 和粘贴共用一次历史事务。
           window.insertEditorHtml = editorHistoryAction(function(value) {
             // 先恢复正文选区；没有选区时追加，不把异步插入与此前键入合并。
             var range = restoreSelection();
@@ -5182,22 +5500,11 @@ internal fun buildNativeRichEditorHtml(
     """.trimIndent()
 }
 
-internal val previewMarkdownParser: Parser by lazy {
-    Parser.builder()
-        .extensions(listOf(TablesExtension.create(), TaskListItemsExtension.create()))
-        .build()
-}
-
-internal val previewMarkdownRenderer: HtmlRenderer by lazy {
-    HtmlRenderer.builder()
-        .extensions(listOf(TablesExtension.create(), TaskListItemsExtension.create()))
-        .build()
-}
-
 /** 生成标题、摘要和正文的安全预览；appearance 只用于页面默认色，保留作者指定的 titleColor。 */
 internal fun buildPreviewHtml(title: String, titleColor: String, summary: String, content: String, contentFormat: String, appearance: NativeArticleWebAppearance = nativeArticleWebAppearance()): String {
-    // 先按格式转换并净化正文，标题颜色只接受合法颜色，账号外观不能覆盖作者的显式设置。
-    val renderedBody = if (contentFormat == "html") content else previewMarkdownRenderer.render(previewMarkdownParser.parse(content))
+    // 作者预览保留有效积分块的边界；尚未写完的标记按原 Markdown 展示，正文仍由白名单净化。
+    val renderedBody = if (contentFormat == "html") content else nativeMarkdownToHtml(content)
+        ?: nativeArticleMarkdownRenderer.render(previewMarkdownParser.parse(content))
     val body = sanitizeNativeArticleHtml(renderedBody)
     val safeTitleColor = normalizeNativeTitleColor(titleColor).orEmpty()
     val resourceLabel = nativePhrase("积分资源", "Point resource")

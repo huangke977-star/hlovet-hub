@@ -138,8 +138,17 @@ class NativeLocalArticleScheduleTest {
         assertSchedule(future, future.plusMinutes(1))
         record("activity-reopen-restores-both-times-and-resaving-does-not-shift-utc")
 
-        // 两个只读时间字段均能真实清除，确定后服务端计划与计划列表一起取消。
+        // 清空后关闭弹窗只丢弃表单输入，再次打开应显示服务端仍保存的两个时间。
         openSchedule()
+        clearTime("article-schedule-publish-at")
+        clearTime("article-schedule-unpublish-at")
+        compose.onNodeWithText("取消").performNativeStableClick(compose)
+        assertSchedule(future, future.plusMinutes(1))
+
+        // 再次清空并确定后，服务端计划与计划列表一起取消。
+        openSchedule()
+        assertField("article-schedule-publish-at", localText(future))
+        assertField("article-schedule-unpublish-at", localText(future.plusMinutes(1)))
         clearTime("article-schedule-publish-at")
         clearTime("article-schedule-unpublish-at")
         confirmSchedule()
