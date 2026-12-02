@@ -6,6 +6,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -15,9 +16,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.uiautomator.UiDevice
 import java.util.UUID
-import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -43,7 +42,7 @@ class NativeProductionSearchDeviceTest {
         val query = "androidqa-nohit-${UUID.randomUUID()}"
         val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
             .setData(Uri.parse("${BuildConfig.PORTAL_BASE_URL}/search?q=$query"))
-        val device = UiDevice.getInstance(instrumentation)
+        val back = (hasContentDescription("返回") or hasContentDescription("Back")) and hasClickAction()
 
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             // 以生产专题标题找到推荐行并检查它实际进入专题详情。
@@ -51,15 +50,15 @@ class NativeProductionSearchDeviceTest {
             waitFor(hasTestTag("discovery-detail-back"))
             compose.onNodeWithTag("discovery-detail-back").performClick()
 
-            // 资源推荐进入真实文章详情，系统返回仍保留同一搜索条件。
+            // 用文章与资源中心自身的返回按钮，验证两条原生导航都恢复搜索条件。
             clickSearchResult(hasText(resource.article.title) and hasClickAction())
             waitFor(hasTestTag("article-detail-list"))
-            assertTrue(device.pressBack())
+            compose.onNode(back).performClick()
 
             // 目录从真实资源中心返回，返回的页面仍可以找到原搜索词。
             clickSearchResult((hasText("查看全部积分资源") or hasText("View all point resources")) and hasClickAction())
             waitFor(hasText("资源中心") or hasText("Resource center"))
-            assertTrue(device.pressBack())
+            compose.onNode(back).performClick()
             val list = compose.onNodeWithTag("native-search-list")
             waitFor(hasTestTag("native-search-list"))
             list.performScrollToNode(hasTestTag("native-search-input"))

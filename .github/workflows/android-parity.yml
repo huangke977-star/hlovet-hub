@@ -14,6 +14,7 @@ on:
         options:
           - loopback
           - production
+          - production-search
           - production-apks
 
 jobs:
@@ -59,15 +60,14 @@ jobs:
     # 生产用例会写入测试话题，仅在人工选择或提交消息明确标记时启动。
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_dispatch' && (inputs.device == 'loopback' || inputs.device == 'production')) ||
+      ((github.event_name == 'workflow_dispatch' && inputs.device != 'production-apks') ||
       (github.event_name == 'push' && contains(github.event.head_commit.message, '[android-device-qa]')))
     needs: parity
     strategy:
       fail-fast: false
       matrix:
-        scenario: [loopback, production]
-        exclude:
-          - scenario: ${{ inputs.device == 'loopback' && 'production' || inputs.device == 'production' && 'loopback' || 'none' }}
+        # 手工复跑只执行选中的场景，推送标记仍覆盖两个完整场景。
+        scenario: ${{ fromJSON(inputs.device && format('["{0}"]', inputs.device) || '["loopback","production"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

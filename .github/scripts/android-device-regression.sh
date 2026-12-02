@@ -19,20 +19,22 @@ case "${DEVICE_SCENARIO:?}" in
       '-PpreviewPortalBaseUrl=http://127.0.0.1:39871'
     )
     ;;
-  production)
-    test_targets=(
-      'NativeProductionAnonymousTopicDeviceTest#anonymousTopicLifecycleOnProduction'
-      'NativeProductionSearchDeviceTest#emptySearchOpensProductionDiscoveryAndRestoresQuery'
-    )
-    test_selector="$test_package.NativeProductionAnonymousTopicDeviceTest,$test_package.NativeProductionSearchDeviceTest"
+  production|production-search)
+    test_targets=('NativeProductionSearchDeviceTest#emptySearchOpensProductionDiscoveryAndRestoresQuery')
+    test_selector="$test_package.NativeProductionSearchDeviceTest"
     package="xyz.hlovet.portal.productionqa.run${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
     gradle_args=(
       "-PnativeApplicationId=$package"
       '-PpreviewApiBaseUrl=https://5200918.xyz/api'
       '-PpreviewPortalBaseUrl=https://5200918.xyz'
-      "-Pandroid.testInstrumentationRunnerArguments.productionAnonymousCase=ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       "-Pandroid.testInstrumentationRunnerArguments.productionAnonymousPackage=$package"
     )
+    # 单独复跑搜索时只读取现有内容。完整生产回归才创建本次运行专属话题。
+    if [[ "$DEVICE_SCENARIO" == production ]]; then
+      test_targets+=('NativeProductionAnonymousTopicDeviceTest#anonymousTopicLifecycleOnProduction')
+      test_selector="$test_package.NativeProductionAnonymousTopicDeviceTest,$test_selector"
+      gradle_args+=("-Pandroid.testInstrumentationRunnerArguments.productionAnonymousCase=ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
+    fi
     ;;
   *)
     printf 'Unknown device scenario: %s\n' "$DEVICE_SCENARIO" >&2
