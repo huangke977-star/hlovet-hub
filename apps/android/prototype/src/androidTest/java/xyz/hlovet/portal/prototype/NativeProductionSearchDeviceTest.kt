@@ -1,0 +1,85 @@
+package xyz.hlovet.portal.prototype
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import java.util.UUID
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** 通过 MainActivity 验收生产搜索空态的推荐入口和原生返回路径。 */
+@RunWith(AndroidJUnit4::class)
+class NativeProductionSearchDeviceTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    /** 读取生产推荐，验证实际进入专题、资源文章和资源中心并回到原搜索。 */
+    @Test fun emptySearchOpensProductionDiscoveryAndRestoresQuery() {
+        // 使用明确指定的独立验收包，游客请求沿用生产站点已有的公开内容。
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val expectedPackage = InstrumentationRegistry.getArguments().getString("productionAnonymousPackage").orEmpty()
+        assumeTrue(BuildConfig.API_BASE_URL == "https://5200918.xyz/api" &&
+            expectedPackage.matches(Regex("xyz\\.hlovet\\.portal\\.productionqa\\.run[A-Za-z0-9]{8,20}")) &&
+            context.packageName == expectedPackage)
+        check(NativeSessionStore.load(context) == null) { "Production search requires the anonymous QA app session" }
+        val topic = NativeDiscoveryApi.listDiscoveryPage(null, page = 1, pageSize = 4, contentMode = "专题").topics.first()
+        val resource = NativeResourceApi.listCatalog(null, pageSize = 3, sort = "popular").items.first()
+        val query = "androidqa-nohit-${UUID.randomUUID()}"
+        val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+            .setData(Uri.parse("${BuildConfig.PORTAL_BASE_URL}/search?q=$query"))
+        val device = UiDevice.getInstance(instrumentation)
+
+        ActivityScenario.launch<MainActivity>(intent).use {
+            // 以生产专题标题找到推荐行并检查它实际进入专题详情。
+            clickSearchResult(hasText(topic.title) and hasClickAction())
+            waitFor(hasTestTag("discovery-detail-back"))
+            compose.onNodeWithTag("discovery-detail-back").performClick()
+
+            // 资源推荐进入真实文章详情，系统返回仍保留同一搜索条件。
+            clickSearchResult(hasText(resource.article.title) and hasClickAction())
+            waitFor(hasTestTag("article-detail-list"))
+            assertTrue(device.pressBack())
+
+            // 目录从真实资源中心返回，返回的页面仍可以找到原搜索词。
+            clickSearchResult((hasText("查看全部积分资源") or hasText("View all point resources")) and hasClickAction())
+            waitFor(hasText("资源中心") or hasText("Resource center"))
+            assertTrue(device.pressBack())
+            val list = compose.onNodeWithTag("native-search-list")
+            waitFor(hasTestTag("native-search-list"))
+            list.performScrollToNode(hasTestTag("native-search-input"))
+            compose.onNode(hasTestTag("native-search-input") and hasText(query)).assertIsDisplayed()
+        }
+    }
+
+    /** 等待 matcher 对应的生产页面节点进入语义树。 */
+    private fun waitFor(matcher: SemanticsMatcher) {
+        // 尚未结束真实网络请求时持续等待页面呈现，不用等待固定时长替代断言。
+        compose.waitUntil(25_000) {
+            compose.onAllNodes(matcher).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
+        compose.onNode(matcher).assertIsDisplayed()
+    }
+
+    /** 滚动到 matcher 对应的搜索推荐，再调用该行的原生点击行为。 */
+    private fun clickSearchResult(matcher: SemanticsMatcher) {
+        // 从详情返回时列表位置可能已恢复，按语义滚动可在不同屏幕寻找同一入口。
+        val list = compose.onNodeWithTag("native-search-list")
+        compose.waitUntil(25_000) { runCatching { list.performScrollToNode(matcher) }.isSuccess }
+        compose.onNode(matcher).performClick()
+    }
+}

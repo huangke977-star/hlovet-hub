@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在独立模拟器中运行原生交互回归或生产匿名生命周期，并校验目标场景均实际通过。
+# 在独立模拟器中运行原生交互回归或生产匿名与搜索验收，并校验目标场景均实际通过。
 set -euo pipefail
 
 test_package=xyz.hlovet.portal.prototype
@@ -20,8 +20,11 @@ case "${DEVICE_SCENARIO:?}" in
     )
     ;;
   production)
-    test_targets=('NativeProductionAnonymousTopicDeviceTest#anonymousTopicLifecycleOnProduction')
-    test_selector="$test_package.NativeProductionAnonymousTopicDeviceTest"
+    test_targets=(
+      'NativeProductionAnonymousTopicDeviceTest#anonymousTopicLifecycleOnProduction'
+      'NativeProductionSearchDeviceTest#emptySearchOpensProductionDiscoveryAndRestoresQuery'
+    )
+    test_selector="$test_package.NativeProductionAnonymousTopicDeviceTest,$test_package.NativeProductionSearchDeviceTest"
     package="xyz.hlovet.portal.productionqa.run${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
     gradle_args=(
       "-PnativeApplicationId=$package"
