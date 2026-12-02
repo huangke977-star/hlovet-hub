@@ -73,27 +73,32 @@ class NativeProductionSearchDeviceTest {
                 .appendQueryParameter("sort", "popular")
                 .appendQueryParameter("page", "2")
                 .build()
-            scenario.onActivity { activity ->
-                activity.startActivity(Intent(activity, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
-                    .setData(nextUri).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
-            }
-            waitFor(hasTestTag("native-search-input") and hasText(nextQuery))
-            list.performScrollToNode(hasTestTag("native-search-scope-articles"))
-            compose.onNodeWithTag("native-search-scope-articles").assertIsSelected()
-            list.performScrollToNode(hasTestTag("native-search-sort-popular"))
-            compose.onNodeWithTag("native-search-sort-popular").assertIsSelected()
-            clickSearchResult(hasText(topic.title) and hasClickAction())
-            waitFor(hasTestTag("discovery-detail-back"))
-            compose.onNodeWithTag("discovery-detail-back").performClick()
+            try {
+                scenario.onActivity { activity ->
+                    activity.startActivity(Intent(activity, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+                        .setData(nextUri).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                }
+                waitFor(hasTestTag("native-search-input") and hasText(nextQuery))
+                list.performScrollToNode(hasTestTag("native-search-scope-articles"))
+                compose.onNodeWithTag("native-search-scope-articles").assertIsSelected()
+                list.performScrollToNode(hasTestTag("native-search-sort-popular"))
+                compose.onNodeWithTag("native-search-sort-popular").assertIsSelected()
+                clickSearchResult(hasText(topic.title) and hasClickAction())
+                waitFor(hasTestTag("discovery-detail-back"))
+                compose.onNodeWithTag("discovery-detail-back").performClick()
 
-            // 返回推荐之前的搜索页，查询与筛选应恢复至点击专题时的状态。
-            waitFor(hasTestTag("native-search-list"))
-            list.performScrollToNode(hasTestTag("native-search-input"))
-            compose.onNode(hasTestTag("native-search-input") and hasText(nextQuery)).assertIsDisplayed()
-            list.performScrollToNode(hasTestTag("native-search-scope-articles"))
-            compose.onNodeWithTag("native-search-scope-articles").assertIsSelected()
-            list.performScrollToNode(hasTestTag("native-search-sort-popular"))
-            compose.onNodeWithTag("native-search-sort-popular").assertIsSelected()
+                // 返回搜索页时，查询与筛选应恢复至点击专题时的状态。
+                waitFor(hasTestTag("native-search-list"))
+                list.performScrollToNode(hasTestTag("native-search-input"))
+                compose.onNode(hasTestTag("native-search-input") and hasText(nextQuery)).assertIsDisplayed()
+                list.performScrollToNode(hasTestTag("native-search-scope-articles"))
+                compose.onNodeWithTag("native-search-scope-articles").assertIsSelected()
+                list.performScrollToNode(hasTestTag("native-search-sort-popular"))
+                compose.onNodeWithTag("native-search-sort-popular").assertIsSelected()
+            } finally {
+                // ActivityScenario 仅跟踪启动 Intent 匹配的实例，验收完成后恢复它以便接收销毁事件。
+                scenario.onActivity { activity -> activity.intent = intent }
+            }
         }
     }
 
