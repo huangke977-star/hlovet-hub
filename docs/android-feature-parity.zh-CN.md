@@ -26,6 +26,12 @@
 - 提交 `39349ff` 补齐富文本的取消链接操作。光标在链接内时移除链接并保留文字、行内样式和光标，选中文本时只移除选区内的链接。Debug APK、AndroidTest APK 和 JVM 测试通过，Android 15 `connectedDebugAndroidTest` 通过 `11/11`，含取消链接、撤销、重做和匿名详情重试，失败、错误和跳过均为 `0`。生产公开检查通过 `16/16`。[Android 15 报告](https://github.com/huangke977-star/hlovet-hub/actions/runs/46619904749)
 - 本机内存低于 `8 GiB` 时，可使用 Android parity checks 的 `production-apks` 模式生成连接生产 API 的应用和测试 APK。覆盖安装前核对签名与现有应用一致，必要时由本机为两个 APK 使用现有 Debug 密钥签名，以保留设备会话和数据。
 
+## 生产应用包与 Android 15 复核（2026-12-02）
+
+- 提交 `6b539f1` 的 Debug APK、AndroidTest APK 和 JVM 测试通过。两个 APK 均使用生产 API 和门户地址，应用与测试包的证书和已安装应用一致。已在 `emulator-5570` 覆盖安装，通过设备回读核对两个 APK 的 SHA-256，测试运行器指向原生应用包。[CI 构建与 APK](https://github.com/huangke977-star/hlovet-hub/actions/runs/46807450732)
+- 冷启动后从「发现」进入生产文章 `2`，确认原生详情显示标题、正文、图片节点和评论区，点评论区登录提示进入站内登录页。生产匿名话题 `11` 回读为已关闭，保留两条发言。设备实测证据保存在 `apps/android/tmp-production-apk-46807450732/`。
+- 生产账号会话仍缺失。文章计划、社交及后台写入待具备对应角色后运行。此次本机内存检查为 `6.69 GiB`，未启动本机 Gradle 或 instrumentation。
+
 ## 当前状态复核（2026-11-18，服务器可达性与内存门禁）
 
 - 本轮再次执行路由/API 静态对齐审计：PC 用户路由 `70/70`、后台入口 `24/24`、API 模块 `27/27`，确认缺失候选仍为 `0`。该结果只证明源码入口和接口覆盖关系，不替代真实服务器、账号、设备或外部供应商验收。
