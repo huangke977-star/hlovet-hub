@@ -1,6 +1,7 @@
 package xyz.hlovet.portal.prototype
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -152,10 +153,11 @@ class NativeSearchDeviceTest {
 
         // 专题范围切换后重新读取专题结果，验证多类型分发至少覆盖另一类站内资源。
         compose.onNodeWithTag("native-search-scope-topics").performClick()
-        waitText("测试专题")
-        synchronized(requestPaths) { check(requestPaths.any { it.contains("scope=topics") && it.contains("page=1") }) }
+        waitRequest(predicate = { it.contains("scope=topics") && it.contains("page=1") })
+        scrollToResult(hasText("测试专题") and hasClickAction())
 
         // 文章范围返回分类选项；分类和排序动作都应把分页重新置为第一页。
+        scrollToResult(hasTestTag("native-search-scope-articles"))
         compose.onNodeWithTag("native-search-scope-articles").performClick()
         waitTag("native-search-category-tutorial")
         compose.onNodeWithTag("native-search-category-tutorial").performClick()
@@ -206,7 +208,7 @@ class NativeSearchDeviceTest {
         }
         compose.onNode(nextPage).performClick()
         waitRequest(predicate = { it.contains("q=long") && it.contains("scope=articles") && it.contains("category=tutorial") && it.contains("sort=latest") && it.contains("page=2") })
-        waitTag("native-search-article-21")
+        scrollToResult(hasTestTag("native-search-article-21"))
         compose.onNodeWithTag("native-search-list").performScrollToNode(hasTestTag("native-search-article-40"))
         compose.onNodeWithTag("native-search-article-40").performClick()
 
@@ -250,7 +252,7 @@ class NativeSearchDeviceTest {
         val resource = hasText("测试文章") and hasClickAction()
         val catalog = hasText("查看全部积分资源") and hasClickAction()
         for (target in listOf(topic, resource, catalog)) {
-            compose.waitUntil(15_000) { runCatching { list.performScrollToNode(target) }.isSuccess }
+            scrollToResult(target)
             compose.onNode(target).performClick()
         }
         assertEquals(listOf("search-topic:no-hits", "guide-1:no-hits", "catalog:no-hits"), targets)
@@ -260,6 +262,14 @@ class NativeSearchDeviceTest {
         list.performScrollToNode(keyword)
         compose.onNode(keyword).performClick()
         waitRequest(predicate = { it.startsWith("/search/public?") && it.contains("q=guide") })
+    }
+
+    /** 等待 matcher 对应的结果可以滚入视口，适配分页时仍停在列表底部的设备。 */
+    private fun scrollToResult(matcher: SemanticsMatcher) {
+        // LazyColumn 只向语义树提供视口附近的结果，滚动到目标后再检查可见性。
+        val list = compose.onNodeWithTag("native-search-list")
+        compose.waitUntil(15_000) { runCatching { list.performScrollToNode(matcher) }.isSuccess }
+        compose.onNode(matcher).assertIsDisplayed()
     }
 
     /** 根据请求范围和页码构造搜索结果，保持每个类型的字段形状与服务端契约一致。 */
