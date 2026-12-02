@@ -25,7 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** 在实际 Android WebView 中验证任务列表和积分资源交互，不替换编辑器脚本。 */
+/** 在实际 Android WebView 中验证 Markdown 快捷输入、任务列表和积分资源交互，不替换编辑器脚本。 */
 @RunWith(AndroidJUnit4::class)
 class NativeRichEditorInteractionTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -189,6 +189,33 @@ class NativeRichEditorInteractionTest {
         val html = snapshot("soft-input")
         assertEquals(html, "2", evaluate("document.querySelectorAll('#editor li > label > input').length"))
         assertEquals("\"beta\"", evaluate("document.querySelectorAll('#editor li > div')[1].textContent"))
+    }
+
+    /** 验证只提交空格的软键盘事件能完成标题和任务转换，并允许单次撤销。 */
+    @Test fun softKeyboardSpaceConvertsMarkdownBlocks() {
+        // 不派发 keydown，明确覆盖依赖输入法直接提交空格的路径。
+        val original = "<p>##</p><p>- [x]</p>"
+        val insertSpace = "document.getElementById('editor').dispatchEvent(new InputEvent('beforeinput', " +
+            "{bubbles:true, cancelable:true, inputType:'insertText', data:' '}))"
+        open(original)
+        caret("#editor > p", 1)
+        assertEquals("true", evaluate(insertSpace))
+        caret("#editor > p", 2)
+        assertEquals("true", evaluate(insertSpace.replace("data:' '", "data:' ', isComposing:true")))
+        assertEquals("0", evaluate("document.querySelectorAll('#editor > h2').length"))
+
+        // 转换消费空格并将光标留在新块中。撤销还原标记，便于继续编辑原正文。
+        assertEquals("false", evaluate(insertSpace))
+        assertEquals("1", evaluate("document.querySelectorAll('#editor > h2').length"))
+        evaluate("document.querySelector('[data-command=undo]').click()")
+        assertEquals(sanitizeNativeArticleHtml(original), snapshot("soft-markdown-undo"))
+
+        // 任务标记的勾选状态与前面的普通段落一起保存在净正文结构中。
+        caret("#editor > p:last-child", 5)
+        assertEquals("false", evaluate(insertSpace))
+        val html = snapshot("soft-markdown-task")
+        assertEquals(html, "true", evaluate("document.querySelector('#editor > ul[data-type=taskList] li > label > input').checked"))
+        assertEquals("\"##\"", evaluate("document.querySelector('#editor > p').textContent"))
     }
 
     /** 中间的空任务退出时，后续任务仍位于新段落之后，不能调换业务顺序。 */

@@ -4900,22 +4900,30 @@ internal fun buildNativeRichEditorHtml(
             selection.removeAllRanges();
             selection.addRange(range);
           }
+          // 将光标末尾的 Markdown 任务标记转换成任务列表；成功时返回 true。
           function convertTypedTaskShortcut() {
+            // 仅转换完整标记，避免在已有任务中输入空格时覆盖任务正文或嵌套任务。
             var selection = window.getSelection();
             if (!selection || !selection.rangeCount || !selection.isCollapsed) return false;
             var anchor = selection.anchorNode;
             var element = anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement);
             var block = element && element.closest('p, li');
-            if (!block || !editor.contains(block)) return false;
+            if (!block || !editor.contains(block) || block.closest('li[data-type="taskItem"]')) return false;
             var text = (block.textContent || '').replace(/\u00a0/g, ' ');
             var marker = /^(?:\s*[-*+]\s+)?\[([ xX])\]\s*$/.exec(text);
             if (!marker) return false;
+            var range = selection.getRangeAt(0);
+            var prefix = document.createRange();
+            prefix.selectNodeContents(block);
+            prefix.setEnd(range.startContainer, range.startOffset);
+            if (prefix.toString().replace(/\u00a0/g, ' ') !== text) return false;
             var listItem = block.tagName.toLowerCase() === 'li' ? block : block.closest('li');
             var list = listItem ? listItem.parentElement : null;
             if (list && !/^(ul|ol)$/i.test(list.tagName)) return false;
             if (list && list.children.length !== 1) return false;
             if (!list && !/^\s*[-*+]\s+\[[ xX]\]\s*$/.test(text)) return false;
 
+            // 沿用普通列表项或建立新任务，并将光标放到复选框之后的空段落。
             var item = listItem || document.createElement('li');
             item.textContent = '';
             setTaskItem(item);
@@ -5002,6 +5010,15 @@ internal fun buildNativeRichEditorHtml(
               window.HlovetSyntax.refreshEditor(editor, replacement);
             }
             placeCaretAtEnd(caretTarget);
+            return true;
+          }
+          // 尝试按空格完成块级 Markdown 快捷输入；转换成功时消费 event 并回传正文。
+          function handleMarkdownBlockSpace(event) {
+            // 任务标记优先于普通列表标记，只有转换成功才阻止浏览器插入空格。
+            if (!convertTypedTaskShortcut() && !convertMarkdownBlockShortcut()) return false;
+            event.preventDefault();
+            report();
+            updateToolbarState();
             return true;
           }
           function convertMarkdownInlineShortcut() {
@@ -5243,7 +5260,7 @@ internal fun buildNativeRichEditorHtml(
             historyComposing = false;
             report();
           });
-          // 硬键盘与软键盘共用任务换段规则；组合输入和 Shift+Enter 仍由浏览器维护。
+          // 软键盘直接提交空格或换段时，使用与硬键盘相同的结构转换。
           editor.addEventListener('beforeinput', function(event) {
             // 浏览器菜单和输入法产生的历史命令也必须进入统一历史。
             if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
@@ -5254,9 +5271,11 @@ internal fun buildNativeRichEditorHtml(
             var isCompositionInput = event.isComposing === true ||
               event.inputType === 'insertCompositionText' || event.inputType === 'deleteCompositionText';
             prepareEditorHistory(!isCompositionInput);
-            // 软键盘可能不发送 keydown，因此直接拦截可取消的段落插入事件。
-            if (event.inputType === 'insertParagraph' && event.cancelable && !event.isComposing &&
-                editorHistoryAction(handleTaskParagraph)()) {
+            // 只接管可取消的独立输入，候选字提交、粘贴和软换行保留浏览器行为。
+            if (!event.cancelable || isCompositionInput) return;
+            if (event.inputType === 'insertText' && event.data === ' ') {
+              editorHistoryAction(handleMarkdownBlockSpace)(event);
+            } else if (event.inputType === 'insertParagraph' && editorHistoryAction(handleTaskParagraph)()) {
               event.preventDefault();
               report();
               updateToolbarState();
@@ -5290,11 +5309,7 @@ internal fun buildNativeRichEditorHtml(
               return;
             }
             if (event.key === ' ') {
-              if (convertTypedTaskShortcut() || convertMarkdownBlockShortcut()) {
-                event.preventDefault();
-                report();
-                return;
-              }
+              if (handleMarkdownBlockSpace(event)) return;
               convertMarkdownInlineShortcut();
             }
             if (event.key === ' ' || event.key === 'Enter') autoLinkAtCaret();

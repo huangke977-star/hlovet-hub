@@ -10,8 +10,9 @@ case "${DEVICE_SCENARIO:?}" in
     test_targets=(
       'NativeDiscoverAnonymousLayoutDeviceTest#anonymousDetailRetrySurvivesSearchChange'
       'NativeRichEditorHistoryTest#unlinkSupportsCaretAndSelectedText'
+      'NativeRichEditorInteractionTest#softKeyboardSpaceConvertsMarkdownBlocks'
     )
-    test_selector="$test_package.NativeDiscoverAnonymousLayoutDeviceTest,$test_package.${test_targets[1]}"
+    test_selector="$test_package.NativeDiscoverAnonymousLayoutDeviceTest,$test_package.${test_targets[1]},$test_package.NativeRichEditorInteractionTest"
     gradle_args=(
       '-PpreviewApiBaseUrl=http://127.0.0.1:39871'
       '-PpreviewPortalBaseUrl=http://127.0.0.1:39871'
