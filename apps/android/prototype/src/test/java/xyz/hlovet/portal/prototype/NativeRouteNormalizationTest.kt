@@ -6,7 +6,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.json.JSONObject
 
+/** 验证站内链接、发现筛选和内容字段在原生端的默认值与边界。 */
 class NativeRouteNormalizationTest {
+    /** PC 搜索链接保留有效的单类型条件，非法值回到原生默认状态。 */
+    @Test
+    fun searchDeepLinkRestoresFiltersAndPagination() {
+        // 分类内容不参与类型白名单，页码使用服务端接受的正整数。
+        assertEquals(
+            NativeSearchScreenState(query = "安卓", scopeFilter = "articles", sort = "popular", category = "教程", page = 2),
+            nativeSearchRouteState(" 安卓 ", "articles", "popular", "教程", "2"),
+        )
+        assertEquals(NativeSearchScreenState(), nativeSearchRouteState(null, "other", "invalid", null, "2"))
+        assertEquals(1, nativeSearchRouteState("安卓", "users", null, null, "-3").page)
+    }
+
     @Test
     fun readingTabPreservesSupportedModes() {
         assertEquals("history", normalizeNativeReadingTab("history"))

@@ -207,7 +207,11 @@ class NativeSearchDeviceTest {
             }.getOrDefault(false)
         }
         compose.onNode(nextPage).performClick()
-        waitRequest(predicate = { it.contains("q=long") && it.contains("scope=articles") && it.contains("category=tutorial") && it.contains("sort=latest") && it.contains("page=2") })
+        waitRequest(predicate = {
+            // 单类型分页与 PC 链接使用相同页长，确保第二页定位相同的结果范围。
+            it.contains("q=long") && it.contains("scope=articles") && it.contains("category=tutorial") &&
+                it.contains("sort=latest") && it.contains("page=2") && it.contains("pageSize=12")
+        })
         scrollToResult(hasTestTag("native-search-article-21"))
         compose.onNodeWithTag("native-search-list").performScrollToNode(hasTestTag("native-search-article-40"))
         compose.onNodeWithTag("native-search-article-40").performClick()

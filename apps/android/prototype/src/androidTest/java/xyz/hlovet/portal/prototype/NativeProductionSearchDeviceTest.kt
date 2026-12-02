@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -27,7 +28,7 @@ import org.junit.runner.RunWith
 class NativeProductionSearchDeviceTest {
     @get:Rule val compose = createEmptyComposeRule()
 
-    /** 读取生产推荐，验证实际进入专题、资源文章和资源中心并回到原搜索。 */
+    /** 读取生产推荐，验证真实详情返回和已打开搜索页接收新链接。 */
     @Test fun emptySearchOpensProductionDiscoveryAndRestoresQuery() {
         // 使用明确指定的独立验收包，游客请求沿用生产站点已有的公开内容。
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -44,7 +45,7 @@ class NativeProductionSearchDeviceTest {
             .setData(Uri.parse("${BuildConfig.PORTAL_BASE_URL}/search?q=$query"))
         val device = UiDevice.getInstance(instrumentation)
 
-        ActivityScenario.launch<MainActivity>(intent).use {
+        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             // 以生产专题标题找到推荐行并检查它实际进入专题详情。
             clickSearchResult(hasText(topic.title) and hasClickAction())
             waitFor(hasTestTag("discovery-detail-back"))
@@ -63,6 +64,37 @@ class NativeProductionSearchDeviceTest {
             waitFor(hasTestTag("native-search-list"))
             list.performScrollToNode(hasTestTag("native-search-input"))
             compose.onNode(hasTestTag("native-search-input") and hasText(query)).assertIsDisplayed()
+
+            // 在搜索仍打开时按 PC 链接格式切换查询，必须重建输入、排序和结果类型。
+            val nextQuery = "$query-scoped"
+            val nextUri = Uri.parse(BuildConfig.PORTAL_BASE_URL).buildUpon()
+                .appendPath("search")
+                .appendQueryParameter("q", nextQuery)
+                .appendQueryParameter("tab", "articles")
+                .appendQueryParameter("sort", "popular")
+                .appendQueryParameter("page", "2")
+                .build()
+            scenario.onActivity { activity ->
+                activity.startActivity(Intent(activity, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+                    .setData(nextUri).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }
+            waitFor(hasTestTag("native-search-input") and hasText(nextQuery))
+            list.performScrollToNode(hasTestTag("native-search-scope-articles"))
+            compose.onNodeWithTag("native-search-scope-articles").assertIsSelected()
+            list.performScrollToNode(hasTestTag("native-search-sort-popular"))
+            compose.onNodeWithTag("native-search-sort-popular").assertIsSelected()
+            clickSearchResult(hasText(topic.title) and hasClickAction())
+            waitFor(hasTestTag("discovery-detail-back"))
+            compose.onNodeWithTag("discovery-detail-back").performClick()
+
+            // 返回推荐之前的搜索页，查询与筛选应恢复至点击专题时的状态。
+            waitFor(hasTestTag("native-search-list"))
+            list.performScrollToNode(hasTestTag("native-search-input"))
+            compose.onNode(hasTestTag("native-search-input") and hasText(nextQuery)).assertIsDisplayed()
+            list.performScrollToNode(hasTestTag("native-search-scope-articles"))
+            compose.onNodeWithTag("native-search-scope-articles").assertIsSelected()
+            list.performScrollToNode(hasTestTag("native-search-sort-popular"))
+            compose.onNodeWithTag("native-search-sort-popular").assertIsSelected()
         }
     }
 

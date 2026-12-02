@@ -111,6 +111,10 @@ internal object NativeSearchApi {
     private val baseUrl: String
         get() = BuildConfig.API_BASE_URL.trimEnd('/').ifBlank { DEFAULT_BASE_URL }
 
+    /**
+     * 用 accessToken 决定读取范围，按 query、scope、sort、category、page 返回多类型原生结果。
+     * 单一类型与 PC 采用同一页长，保留 Android 全部类型列表的现有页长。
+     */
     fun search(
         accessToken: String?,
         query: String,
@@ -119,13 +123,16 @@ internal object NativeSearchApi {
         category: String? = null,
         page: Int = 1,
     ): NativeSearchResult {
+        // 分类和排序参数需要编码，固定单一类型的分页口径以保证同一链接定位同一页。
+        val pageSize = if (scope == "all") 20 else 12
         val params = buildString {
             append("q=").append(encode(query.trim()))
             append("&page=").append(page.coerceAtLeast(1))
-            append("&pageSize=20&scope=").append(encode(scope))
+            append("&pageSize=").append(pageSize).append("&scope=").append(encode(scope))
             append("&sort=").append(encode(sort))
             if (!category.isNullOrBlank()) append("&category=").append(encode(category))
         }
+        // 有会话时由可见搜索接口应用该用户的访问权限，否则读取公开结果。
         val path = if (accessToken.isNullOrBlank()) "/search/public?$params" else "/search/visible?$params"
         return requestGet(path, accessToken).toResult()
     }

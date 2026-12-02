@@ -159,6 +159,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -765,7 +766,8 @@ private fun HlovetMobilePreview(
     var publicProfileTarget by remember { mutableStateOf<String?>(null) }
     var profileBackTarget by remember { mutableStateOf<NativeProfileBackTarget?>(null) }
     var searchVisible by remember { mutableStateOf(false) }
-    var searchInitialQuery by remember { mutableStateOf("") }
+    // 已打开的搜索也可能收到新链接，用入口编号重新创建搜索页的局部状态。
+    var searchEntryId by remember { mutableIntStateOf(0) }
     var searchState by remember { mutableStateOf(NativeSearchScreenState()) }
     var resourceCenterSearchBack by remember { mutableStateOf<NativeSearchScreenState?>(null) }
     var conversationTarget by remember { mutableStateOf<ConversationTarget?>(null) }
@@ -932,7 +934,7 @@ private fun HlovetMobilePreview(
         publicProfileTarget = null
         profileBackTarget = null
         searchVisible = false
-        searchInitialQuery = ""
+        searchState = NativeSearchScreenState()
         resourceCenterSearchBack = null
         conversationTarget = null
         pendingMessagesRoute = null
@@ -959,7 +961,6 @@ private fun HlovetMobilePreview(
     fun closeSearchTarget() {
         // 退出搜索流程时清空宿主可见状态，避免下次独立打开搜索意外恢复旧条件。
         searchVisible = false
-        searchInitialQuery = ""
         searchState = NativeSearchScreenState()
     }
 
@@ -971,7 +972,6 @@ private fun HlovetMobilePreview(
         resourceCenterSearchBack = null
         if (searchParent != null) {
             searchState = searchParent
-            searchInitialQuery = searchParent.query
             searchVisible = true
         }
     }
@@ -1029,7 +1029,6 @@ private fun HlovetMobilePreview(
             is NativeDetailBackTarget.Search -> {
                 // 从搜索结果返回时，恢复点击瞬间捕获的条件及列表锚点。
                 searchState = backTarget.state
-                searchInitialQuery = backTarget.state.query
                 searchVisible = true
             }
             null -> Unit
@@ -1208,8 +1207,16 @@ private fun HlovetMobilePreview(
                     unsubscribeToken = Uri.decode(path.removePrefix("/unsubscribe/").trim('/'))
                 }
                 path == "/search" -> {
+                    // 站内链接携带 PC 搜索条件，清除旧导航后从链接恢复新的筛选和页码。
                     clearOpenTarget()
-                    searchInitialQuery = targetUri.getQueryParameter("q")?.trim().orEmpty().take(80)
+                    searchState = nativeSearchRouteState(
+                        query = targetUri.getQueryParameter("q"),
+                        tab = targetUri.getQueryParameter("tab"),
+                        sort = targetUri.getQueryParameter("sort"),
+                        category = targetUri.getQueryParameter("category"),
+                        page = targetUri.getQueryParameter("page"),
+                    )
+                    searchEntryId += 1
                     searchVisible = true
                 }
                 path == "/login" -> {
@@ -2061,32 +2068,42 @@ private fun HlovetMobilePreview(
                     detail = state.message,
                     onRetry = { reloadKey += 1 },
                 )
-                is PreviewLoadState.Ready -> if (searchVisible) {
+                is PreviewLoadState.Ready -> if (searchVisible) key(searchEntryId) {
+                    // 搜索入口变化或离开页面时取消在途详情读取，避免旧结果跳转覆盖新页面。
+                    val searchScope = rememberCoroutineScope()
                     NativeSearchScreen(
                         session = session,
-                        initialQuery = searchInitialQuery,
                         initialState = searchState,
-                        onStateChanged = { searchState = it; searchInitialQuery = it.query },
+                        onStateChanged = { searchState = it },
                         onBack = ::closeSearchTarget,
                         onOpenArticle = { slug, clickedState ->
-                            scope.launch {
+                            searchScope.launch {
                                 runCatching { withContext(Dispatchers.IO) { NativeArticleApi.getArticle(session?.accessToken, slug) } }
                                     .onSuccess { article -> openDetailTarget(DetailTarget.Article(article), NativeDetailBackTarget.Search(clickedState)) }
-                                    .onFailure { showNativeNotice(it.message ?: nativePhrase("文章暂时无法打开。", "The article cannot be opened right now.")) }
+                                    .onFailure {
+                                        if (it is CancellationException) throw it
+                                        showNativeNotice(it.message ?: nativePhrase("文章暂时无法打开。", "The article cannot be opened right now."))
+                                    }
                             }
                         },
                         onOpenTopic = { slug, clickedState ->
-                            scope.launch {
+                            searchScope.launch {
                                 runCatching { withContext(Dispatchers.IO) { NativeDiscoveryApi.getTopic(session?.accessToken, slug) } }
                                     .onSuccess { topic -> openDetailTarget(DetailTarget.Topic(topic), NativeDetailBackTarget.Search(clickedState)) }
-                                    .onFailure { showNativeNotice(it.message ?: nativePhrase("专题暂时无法打开。", "The topic cannot be opened right now.")) }
+                                    .onFailure {
+                                        if (it is CancellationException) throw it
+                                        showNativeNotice(it.message ?: nativePhrase("专题暂时无法打开。", "The topic cannot be opened right now."))
+                                    }
                             }
                         },
                         onOpenCollection = { id, clickedState ->
-                            scope.launch {
+                            searchScope.launch {
                                 runCatching { withContext(Dispatchers.IO) { NativeDiscoveryApi.getCollection(session?.accessToken, id) } }
                                     .onSuccess { collection -> openDetailTarget(DetailTarget.Collection(collection), NativeDetailBackTarget.Search(clickedState)) }
-                                    .onFailure { showNativeNotice(it.message ?: nativePhrase("合集暂时无法打开。", "The collection cannot be opened right now.")) }
+                                    .onFailure {
+                                        if (it is CancellationException) throw it
+                                        showNativeNotice(it.message ?: nativePhrase("合集暂时无法打开。", "The collection cannot be opened right now."))
+                                    }
                             }
                         },
                         onOpenUser = { username ->
@@ -2861,7 +2878,11 @@ private fun HlovetMobilePreview(
                         scaffoldPadding = padding,
                         session = session,
                         onLogin = { loginVisible = true },
-                        onOpenSearch = { searchState = NativeSearchScreenState(); searchInitialQuery = ""; searchVisible = true },
+                        onOpenSearch = {
+                            // 更多页的搜索入口开启新查询，不继承上一次浏览的筛选或位置。
+                            searchState = NativeSearchScreenState()
+                            searchVisible = true
+                        },
                         onOpenWrite = {
                             if (session == null) {
                                 loginVisible = true

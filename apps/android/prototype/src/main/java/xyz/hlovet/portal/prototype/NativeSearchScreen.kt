@@ -77,6 +77,37 @@ internal data class NativeSearchScreenState(
     val firstVisibleItemScrollOffset: Int = 0,
 )
 
+/**
+ * 将 PC 搜索链接的 query、tab、sort、category 和 page 转为原生初始状态。
+ * 缺失或无效条件回到搜索默认值，页码只对单一结果类型生效。
+ */
+internal fun nativeSearchRouteState(
+    query: String?,
+    tab: String?,
+    sort: String?,
+    category: String?,
+    page: String?,
+): NativeSearchScreenState {
+    // PC 的 tab 对应搜索 API 的 scope，限制为客户端可展示的结果类型。
+    val scope = when (tab) {
+        "articles", "users", "navigation", "tools", "topics", "collections", "groups", "announcements" -> tab
+        else -> "all"
+    }
+    val sorting = when (sort) {
+        "latest", "popular" -> sort
+        else -> "relevance"
+    }
+
+    // 分类和关键词使用接口的长度上限；PC 的全部结果链接始终从第一页开启。
+    return NativeSearchScreenState(
+        query = normalizeNativeRouteQuery(query),
+        scopeFilter = scope,
+        sort = sorting,
+        category = normalizeNativeRouteQuery(category),
+        page = if (scope == "all") 1 else page?.toIntOrNull()?.coerceAtLeast(1) ?: 1,
+    )
+}
+
 /** 保存无匹配时可继续浏览的专题和积分资源；不可用的来源以空列表表示。 */
 private data class SearchDiscoveryFallback(
     val topics: List<RemoteTopic>,
