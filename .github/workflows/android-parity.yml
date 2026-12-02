@@ -8,12 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       device:
-        description: "Run the selected Android device regression"
+        description: "Run device regression or build APKs for an existing QA device"
         type: choice
         default: loopback
         options:
           - loopback
           - production
+          - production-apks
 
 jobs:
   parity:
@@ -42,9 +43,24 @@ jobs:
         working-directory: apps/android
         run: ./gradlew :prototype:assembleDebug :prototype:assembleDebugAndroidTest :prototype:testDebugUnitTest --no-daemon
 
+      # 由已有测试设备完成生产登录，CI 只提供同一提交构建的应用和测试 APK。
+      - name: Preserve APKs for production device QA
+        if: github.event_name == 'workflow_dispatch' && inputs.device == 'production-apks'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-production-qa-apks
+          path: |
+            apps/android/prototype/build/outputs/apk/debug/prototype-debug.apk
+            apps/android/prototype/build/outputs/apk/androidTest/debug/prototype-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 7
+
   device:
     # 生产用例会写入测试话题，仅在人工选择或提交消息明确标记时启动。
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[android-device-qa]'))
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.device == 'loopback' || inputs.device == 'production')) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[android-device-qa]')))
     needs: parity
     strategy:
       fail-fast: false
