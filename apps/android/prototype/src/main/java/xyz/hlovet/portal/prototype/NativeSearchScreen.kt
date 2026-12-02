@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Fireplace
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
@@ -58,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,7 +77,13 @@ internal data class NativeSearchScreenState(
     val firstVisibleItemScrollOffset: Int = 0,
 )
 
-/** 展示全站搜索及历史、热门、范围、排序、分类和多类型结果；点击结果交给宿主分发。 */
+/** 保存无匹配时可继续浏览的专题和积分资源；不可用的来源以空列表表示。 */
+private data class SearchDiscoveryFallback(
+    val topics: List<RemoteTopic>,
+    val resources: List<NativeResourceCatalogItem>,
+)
+
+/** 展示全站搜索及历史、筛选和多类型结果；无匹配时提供可继续浏览的站内内容。 */
 @Composable
 internal fun NativeSearchScreen(
     session: NativeSession?,
@@ -89,6 +98,7 @@ internal fun NativeSearchScreen(
     onOpenAnnouncement: (Int) -> Unit,
     onOpenGroup: (NativeSearchChatGroup) -> Unit,
     onOpenEntry: (NativeSearchEntry) -> Unit,
+    onOpenResourceCatalog: (NativeSearchScreenState) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val token = session?.accessToken
@@ -105,6 +115,7 @@ internal fun NativeSearchScreen(
     var result by remember { mutableStateOf<NativeSearchResult?>(null) }
     var history by remember(token) { mutableStateOf<List<NativeSearchHistory>>(emptyList()) }
     var hot by remember { mutableStateOf<List<NativeSearchHistory>>(emptyList()) }
+    var fallback by remember(token) { mutableStateOf<SearchDiscoveryFallback?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var clearHistoryConfirm by remember { mutableStateOf(false) }
@@ -128,9 +139,9 @@ internal fun NativeSearchScreen(
         }.distinctUntilChanged().collect(onStateChanged)
     }
 
-    LaunchedEffect(result) {
+    LaunchedEffect(result, loading) {
         // 只在恢复进入详情前的首次结果时应用锚点，后续切换筛选或分页不能被旧锚点拉回去。
-        if (!restoredAnchorApplied && result != null && (restoredState.firstVisibleItemIndex > 0 || restoredState.firstVisibleItemScrollOffset > 0)) {
+        if (!restoredAnchorApplied && !loading && result != null && (restoredState.firstVisibleItemIndex > 0 || restoredState.firstVisibleItemScrollOffset > 0)) {
             listState.scrollToItem(
                 restoredState.firstVisibleItemIndex.coerceAtLeast(0),
                 restoredState.firstVisibleItemScrollOffset.coerceAtLeast(0),
@@ -163,19 +174,33 @@ internal fun NativeSearchScreen(
             error = null
             return@LaunchedEffect
         }
-        delay(350)
         loading = true
         error = null
+        delay(350)
         runCatching {
             withContext(Dispatchers.IO) {
                 NativeSearchApi.search(token, keyword, scopeFilter, sort, category.takeIf { it.isNotBlank() }, page)
             }
-        }.onSuccess {
-            if (searchRequestGeneration.isCurrent(requestGeneration)) {
-                // 只有当前条件的结果才能更新界面，避免快速输入时出现错配结果。
-                result = it
+        }.onSuccess { found ->
+            // 首次无结果时按当前会话加载推荐，其他搜索继续复用当前会话已读到的推荐。
+            if (!searchRequestGeneration.isCurrent(requestGeneration)) return@LaunchedEffect
+            if (found.matchCount() == 0 && fallback == null) {
+                fallback = coroutineScope {
+                    val topics = async(Dispatchers.IO) {
+                        runCatching { NativeDiscoveryApi.listDiscoveryPage(token, page = 1, pageSize = 4, contentMode = "专题").topics }
+                            .getOrDefault(emptyList())
+                    }
+                    val resources = async(Dispatchers.IO) {
+                        runCatching { NativeResourceApi.listCatalog(token, pageSize = 3, sort = "popular").items }
+                            .getOrDefault(emptyList())
+                    }
+                    SearchDiscoveryFallback(topics.await(), resources.await())
+                }
             }
-            if (searchRequestGeneration.isCurrent(requestGeneration) && !token.isNullOrBlank() && keyword != lastRecorded) {
+            // 搜索和推荐都就绪后再一起展示，返回页面时可恢复到推荐项所在的滚动位置。
+            if (!searchRequestGeneration.isCurrent(requestGeneration)) return@LaunchedEffect
+            result = found
+            if (!token.isNullOrBlank() && keyword != lastRecorded) {
                 lastRecorded = keyword
                 scope.launch(Dispatchers.IO) { runCatching { NativeSearchApi.record(token, keyword) } }
             }
@@ -213,10 +238,7 @@ internal fun NativeSearchScreen(
         firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
     )
 
-    val total = result?.let {
-        it.articles.total + it.users.total + it.navigation.total + it.tools.total +
-            it.topics.total + it.collections.total + it.groups.total + it.announcements.total
-    } ?: 0
+    val total = result?.matchCount() ?: 0
     val maxPages = result?.let {
         maxOf(
             it.articles.effectiveTotalPages(),
@@ -370,7 +392,37 @@ internal fun NativeSearchScreen(
             }
             if (loading) item { searchEmpty(nativePhrase("正在搜索…", "Searching...")) }
             error?.let { message -> item { searchEmpty(message, isError = true) } }
-            if (!loading && error == null && result != null && total == 0) item { searchEmpty(nativePhrase("没有找到匹配内容。", "No matching content found.")) }
+            if (!loading && error == null && result != null && total == 0) {
+                // 推荐项不计入搜索总数，专题和文章沿用结果页的详情跳转及返回锚点。
+                item { searchEmpty(nativePhrase("没有找到匹配内容。", "No matching content found.")) }
+                if (hot.isNotEmpty()) {
+                    item { SearchSubheading(nativePhrase("热门搜索", "Trending searches"), Icons.Filled.Fireplace) }
+                    items(hot.take(6), key = { "fallback-keyword-${it.keyword}" }) { keyword ->
+                        SearchRow(keyword.keyword, "", Icons.Filled.Search) { chooseKeyword(keyword.keyword) }
+                    }
+                }
+                fallback?.topics?.takeIf { it.isNotEmpty() }?.let { topics ->
+                    item { SearchSubheading(nativePhrase("探索专题", "Explore topics"), Icons.Filled.Topic) }
+                    items(topics, key = { "fallback-topic-${it.id}" }) { topic ->
+                        SearchRow(topic.title, nativePhrase("${topic.articleCount} 篇文章", "${topic.articleCount} articles"), Icons.Filled.Topic) {
+                            onOpenTopic(topic.slug, currentSearchState())
+                        }
+                    }
+                }
+                fallback?.resources?.takeIf { it.isNotEmpty() }?.let { resources ->
+                    item { SearchSubheading(nativePhrase("积分资源", "Point resources"), Icons.Filled.MonetizationOn) }
+                    items(resources, key = { "fallback-resource-${it.article.id}" }) { resource ->
+                        SearchRow(resource.article.title, nativePhrase("${resource.minimumPointCost} 积分", "${resource.minimumPointCost} points"), Icons.Filled.MonetizationOn) {
+                            onOpenArticle(resource.article.slug, currentSearchState())
+                        }
+                    }
+                    item {
+                        TextButton(onClick = { onOpenResourceCatalog(currentSearchState()) }, modifier = Modifier.padding(horizontal = 20.dp)) {
+                            Text(nativePhrase("查看全部积分资源", "View all point resources"))
+                        }
+                    }
+                }
+            }
             result?.let { data ->
                 if ((scopeFilter == "all" || scopeFilter == "articles") && data.articles.items.isNotEmpty()) {
                     item { SearchGroupHeader(nativePhrase("文章", "Articles"), data.articles.total, Icons.Filled.Article) }
@@ -460,6 +512,13 @@ internal fun NativeSearchScreen(
         },
         dismissButton = { TextButton(onClick = { clearHistoryConfirm = false }) { Text(nativePhrase("取消", "Cancel")) } },
     )
+}
+
+/** 返回服务端各类搜索结果的合计，供空态和查询结果使用。 */
+private fun NativeSearchResult.matchCount(): Int {
+    // 总数按所请求的范围计算，与当前页已加载的行数无关。
+    return articles.total + users.total + navigation.total + tools.total +
+        topics.total + collections.total + groups.total + announcements.total
 }
 
 /** 用服务端页数和总数/页大小共同推导可用页数，兼容旧接口缺少页数元数据的响应。 */

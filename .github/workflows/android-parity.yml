@@ -43,9 +43,9 @@ jobs:
         working-directory: apps/android
         run: ./gradlew :prototype:assembleDebug :prototype:assembleDebugAndroidTest :prototype:testDebugUnitTest --no-daemon
 
-      # 由已有测试设备完成生产登录，CI 只提供同一提交构建的应用和测试 APK。
+      # 回环回归同时保留同一提交的生产地址 APK，供已有测试设备继续验收。
       - name: Preserve APKs for production device QA
-        if: github.event_name == 'workflow_dispatch' && inputs.device == 'production-apks'
+        if: github.event_name == 'workflow_dispatch' && (inputs.device == 'production-apks' || inputs.device == 'loopback')
         uses: actions/upload-artifact@v4
         with:
           name: android-production-qa-apks

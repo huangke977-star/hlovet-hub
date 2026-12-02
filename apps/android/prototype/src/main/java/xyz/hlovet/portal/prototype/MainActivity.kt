@@ -257,7 +257,8 @@ internal sealed interface DetailTarget {
 
 /** 记录详情页的逐层返回目标，覆盖账号页、个人页、详情链和带搜索快照的搜索页。 */
 private sealed interface NativeDetailBackTarget {
-    data class Account(val target: AccountTarget) : NativeDetailBackTarget
+    /** 返回账号页面；资源中心从搜索打开时携带更上层的搜索位置。 */
+    data class Account(val target: AccountTarget, val searchParent: NativeSearchScreenState? = null) : NativeDetailBackTarget
     data class PublicProfile(val username: String) : NativeDetailBackTarget
     data class Detail(val target: DetailTarget, val parent: NativeDetailBackTarget? = null) : NativeDetailBackTarget
     data class Search(val state: NativeSearchScreenState) : NativeDetailBackTarget
@@ -766,6 +767,7 @@ private fun HlovetMobilePreview(
     var searchVisible by remember { mutableStateOf(false) }
     var searchInitialQuery by remember { mutableStateOf("") }
     var searchState by remember { mutableStateOf(NativeSearchScreenState()) }
+    var resourceCenterSearchBack by remember { mutableStateOf<NativeSearchScreenState?>(null) }
     var conversationTarget by remember { mutableStateOf<ConversationTarget?>(null) }
     var pendingMessagesRoute by remember { mutableStateOf<PendingMessagesRoute?>(null) }
     var pendingMessagesRouteUrl by remember { mutableStateOf<String?>(null) }
@@ -915,6 +917,7 @@ private fun HlovetMobilePreview(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    /** 清除宿主当前导航目标和相关临时返回状态，供进入独立页面时使用。 */
     fun clearOpenTarget() {
         loginVisible = false
         // 发现页当前筛选属于用户浏览上下文，离开详情或其它页面时不能被清空。
@@ -930,6 +933,7 @@ private fun HlovetMobilePreview(
         profileBackTarget = null
         searchVisible = false
         searchInitialQuery = ""
+        resourceCenterSearchBack = null
         conversationTarget = null
         pendingMessagesRoute = null
         pendingMessagesRouteUrl = null
@@ -957,6 +961,19 @@ private fun HlovetMobilePreview(
         searchVisible = false
         searchInitialQuery = ""
         searchState = NativeSearchScreenState()
+    }
+
+    /** 关闭账号页面；资源中心从搜索打开时返回搜索并恢复当时的条件和滚动位置。 */
+    fun closeAccountTarget() {
+        // 只有资源中心持有此返回位置，其他账号页继续返回原有入口。
+        val searchParent = resourceCenterSearchBack.takeIf { accountTarget == AccountTarget.ResourceCenter }
+        accountTarget = null
+        resourceCenterSearchBack = null
+        if (searchParent != null) {
+            searchState = searchParent
+            searchInitialQuery = searchParent.query
+            searchVisible = true
+        }
     }
 
     fun openProtectedAccountTarget(
@@ -999,7 +1016,10 @@ private fun HlovetMobilePreview(
         detailTarget = null
         when (backTarget) {
             // 账号页和个人页保持原有返回行为。
-            is NativeDetailBackTarget.Account -> accountTarget = backTarget.target
+            is NativeDetailBackTarget.Account -> {
+                accountTarget = backTarget.target
+                resourceCenterSearchBack = backTarget.searchParent
+            }
             is NativeDetailBackTarget.PublicProfile -> publicProfileTarget = backTarget.username
             is NativeDetailBackTarget.Detail -> {
                 // 子详情逐层返回，并把更上层的返回目标继续留在栈顶。
@@ -1948,7 +1968,7 @@ private fun HlovetMobilePreview(
                 conversationTarget != null -> conversationTarget = null
                 groupScreenVisible -> groupScreenVisible = false
                 detailTarget != null -> closeDetailTarget()
-                accountTarget != null -> accountTarget = null
+                accountTarget != null -> closeAccountTarget()
                 adminPreviewArticleId != null -> closeAdminPreviewTarget()
                 writeTarget != null -> closeWriteTarget()
             }
@@ -2099,6 +2119,12 @@ private fun HlovetMobilePreview(
                         },
                         onOpenEntry = { entry ->
                             openPortalUrl(entry.url)
+                        },
+                        onOpenResourceCatalog = { clickedState ->
+                            // 资源中心和搜索结果详情共用点击时刻的返回位置。
+                            clearOpenTarget()
+                            resourceCenterSearchBack = clickedState
+                            accountTarget = AccountTarget.ResourceCenter
                         },
                     )
                 } else if (publicProfileTarget != null) {
@@ -2487,9 +2513,12 @@ private fun HlovetMobilePreview(
                     } else if (accountTarget == AccountTarget.ResourceCenter) {
                         ResourceCenterScreen(
                             session = session,
-                            onBack = { accountTarget = null },
+                            onBack = ::closeAccountTarget,
                             onLogin = { loginVisible = true },
-                            onOpenArticle = { article -> openDetailTarget(DetailTarget.Article(article), NativeDetailBackTarget.Account(AccountTarget.ResourceCenter)) },
+                            onOpenArticle = { article ->
+                                // 查看资源文章后仍可逐级返回资源中心和原搜索结果。
+                                openDetailTarget(DetailTarget.Article(article), NativeDetailBackTarget.Account(AccountTarget.ResourceCenter, resourceCenterSearchBack))
+                            },
                             onOpenPoints = { if (session == null) loginVisible = true else accountTarget = AccountTarget.Points },
                             onOpenOrders = { if (session == null) loginVisible = true else accountTarget = AccountTarget.ResourceOrders },
                             onOpenEarnings = { if (session == null) loginVisible = true else accountTarget = AccountTarget.ResourceEarnings },

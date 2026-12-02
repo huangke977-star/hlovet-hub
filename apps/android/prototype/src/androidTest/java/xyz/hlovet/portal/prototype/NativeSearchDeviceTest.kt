@@ -88,6 +88,7 @@ class NativeSearchDeviceTest {
                     onOpenAnnouncement = {},
                     onOpenGroup = {},
                     onOpenEntry = {},
+                    onOpenResourceCatalog = {},
                 )
             }
         }
@@ -137,6 +138,7 @@ class NativeSearchDeviceTest {
                     onOpenAnnouncement = {},
                     onOpenGroup = {},
                     onOpenEntry = {},
+                    onOpenResourceCatalog = {},
                 )
             }
         }
@@ -179,6 +181,7 @@ class NativeSearchDeviceTest {
                     onOpenAnnouncement = {},
                     onOpenGroup = {},
                     onOpenEntry = {},
+                    onOpenResourceCatalog = {},
                 )
             }
         }
@@ -216,14 +219,58 @@ class NativeSearchDeviceTest {
         assertTrue("Expected a scrolled list anchor", clickedState.firstVisibleItemIndex > 0)
     }
 
+    /** 验证空结果提供热门词、专题和积分资源，并将稳定标识及搜索位置交给宿主。 */
+    @Test fun emptySearchOffersDiscoveryAndCatalog() {
+        // 使用空结果和真实接口结构的推荐夹具，记录用户点击所分发的目标。
+        val targets = mutableListOf<String>()
+        host.setContent {
+            HlovetTheme {
+                NativeSearchScreen(
+                    session = null,
+                    initialQuery = "no-hits",
+                    onBack = {},
+                    onOpenArticle = { slug, state -> targets += "$slug:${state.query}" },
+                    onOpenTopic = { slug, state -> targets += "$slug:${state.query}" },
+                    onOpenCollection = { _, _ -> },
+                    onOpenUser = {},
+                    onOpenAnnouncement = {},
+                    onOpenGroup = {},
+                    onOpenEntry = {},
+                    onOpenResourceCatalog = { state -> targets += "catalog:${state.query}" },
+                )
+            }
+        }
+        waitRequest(predicate = { it.startsWith("/discovery/topics?") && it.contains("pageSize=4") })
+        waitRequest(predicate = { it.startsWith("/discovery/resources?") && it.contains("sort=popular") && it.contains("pageSize=3") })
+
+        // 通过原生列表滚动和点击进入专题、资源文章与完整目录。
+        val list = compose.onNodeWithTag("native-search-list")
+        val topic = hasText("测试专题") and hasClickAction()
+        val resource = hasText("测试文章") and hasClickAction()
+        val catalog = hasText("查看全部积分资源") and hasClickAction()
+        for (target in listOf(topic, resource, catalog)) {
+            compose.waitUntil(15_000) { runCatching { list.performScrollToNode(target) }.isSuccess }
+            compose.onNode(target).performClick()
+        }
+        assertEquals(listOf("search-topic:no-hits", "guide-1:no-hits", "catalog:no-hits"), targets)
+
+        // 点击热门词发起新搜索，正常命中时恢复常规结果。
+        val keyword = hasText("guide") and hasClickAction()
+        list.performScrollToNode(keyword)
+        compose.onNode(keyword).performClick()
+        waitRequest(predicate = { it.startsWith("/search/public?") && it.contains("q=guide") })
+    }
+
     /** 根据请求范围和页码构造搜索结果，保持每个类型的字段形状与服务端契约一致。 */
     private fun respond(request: RecordedRequest): MockResponse {
         // 测试只记录路径和查询条件，不写入授权头或正文内容。
         val path = request.path.orEmpty()
         requestPaths += path
         val body = when {
-            path.startsWith("/search/hot?") -> JSONObject().put("items", JSONArray())
+            path.startsWith("/search/hot?") -> JSONObject().put("items", JSONArray().put(JSONObject().put("keyword", "guide").put("searchCount", 4)))
             path.startsWith("/search/public?") -> searchPage(path)
+            path.startsWith("/discovery/topics?") -> group(JSONArray().put(topic()), 1)
+            path.startsWith("/discovery/resources?") -> group(JSONArray().put(JSONObject().put("article", article(1, null)).put("minimumPointCost", 5)), 1)
             else -> return MockResponse().setResponseCode(404).setBody(JSONObject().put("message", "Unexpected search request: $path").toString())
         }
         return MockResponse().addHeader("Content-Type", "application/json").setBody(body.toString())
@@ -233,6 +280,7 @@ class NativeSearchDeviceTest {
     private fun searchPage(path: String): JSONObject {
         // 从查询串读取页面状态，模拟服务端按范围返回不同结果集合。
         val query = queryValue(path, "q") ?: "guide"
+        if (query == "no-hits") return JSONObject().put("query", query)
         val scope = queryValue(path, "scope") ?: "all"
         val page = queryValue(path, "page")?.toIntOrNull() ?: 1
         val sort = queryValue(path, "sort") ?: "relevance"
