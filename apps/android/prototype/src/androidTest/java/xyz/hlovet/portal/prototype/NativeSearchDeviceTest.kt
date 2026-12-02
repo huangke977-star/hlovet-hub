@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -151,14 +152,14 @@ class NativeSearchDeviceTest {
         waitText("测试用户")
         synchronized(requestPaths) { check(requestPaths.any { it.contains("scope=users") && it.contains("page=1") }) }
 
-        // 专题范围切换后重新读取专题结果，验证多类型分发至少覆盖另一类站内资源。
-        compose.onNodeWithTag("native-search-scope-topics").performClick()
+        // 专题位于可横向滚动的范围栏后段，先滚入可点击区域再验证请求和专题结果。
+        compose.onNodeWithTag("native-search-scope-topics").performScrollTo().performNativeStableClick(compose)
         waitRequest(predicate = { it.contains("scope=topics") && it.contains("page=1") })
         scrollToResult(hasText("测试专题") and hasClickAction())
 
         // 文章范围返回分类选项；分类和排序动作都应把分页重新置为第一页。
-        scrollToResult(hasTestTag("native-search-scope-articles"))
-        compose.onNodeWithTag("native-search-scope-articles").performClick()
+        compose.onNodeWithTag("native-search-list").performScrollToNode(hasTestTag("native-search-scope-articles"))
+        compose.onNodeWithTag("native-search-scope-articles").performScrollTo().performNativeStableClick(compose)
         waitTag("native-search-category-tutorial")
         compose.onNodeWithTag("native-search-category-tutorial").performClick()
         waitRequest(predicate = { it.contains("scope=articles") && it.contains("category=tutorial") && it.contains("page=1") })
