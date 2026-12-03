@@ -29,9 +29,14 @@ uploads
 # useful for verification but must never enter production image build context.
 /tmp-*
 /tmp_*
+**/tmp-*
+**/tmp_*
 /codex-clipboard-*
 /output
+**/output
 /test-results
+**/test-results
 /playwright-report
+**/playwright-report
 *.apk
 *.aab

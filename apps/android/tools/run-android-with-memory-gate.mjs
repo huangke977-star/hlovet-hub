@@ -11,11 +11,36 @@ const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const androidDirectory = path.resolve(scriptDirectory, '..');
 
 /**
+ * 合并 Windows PowerShell 在无引号传参时拆开的点分 Gradle property。
+ *
+ * 例如 -Pandroid.test... 会到达 Node 后变成 -Pandroid 和 .test...，这里只在紧邻的
+ * Gradle property 后续片段上重新拼接，避免它被 Gradle 误认为是任务名。
+ * @param {string[]} args 进程启动时收到的原始参数。
+ * @returns {string[]} 修复拆分后的 Gradle/门禁参数。
+ */
+function mergeSplitGradleProperties(args) {
+  // 只有 Windows 有这种拆参，其他平台的 Gradle 参数保持原样。
+  if (process.platform !== 'win32') return args;
+
+  // 只合并紧邻 -P 的点分片段，避免修改普通任务名或门禁选项。
+  const result = [];
+  for (const argument of args) {
+    const previous = result[result.length - 1];
+    if (argument.startsWith('.') && previous?.startsWith('-P')) {
+      result[result.length - 1] = previous + argument;
+    } else {
+      result.push(argument);
+    }
+  }
+  return result;
+}
+
+/**
  * 将命令行参数拆分为内存门禁参数和需要传给 Gradle Wrapper 的参数。
- * @returns {{checkOnly: boolean, minFreeGiB: number, gradleArgs: string[]}}
+ * @returns {{checkOnly: boolean, minFreeGiB: number, gradleArgs: string[]}} 门禁配置和剩余参数。
  */
 function parseArguments() {
-  const args = process.argv.slice(2);
+  const args = mergeSplitGradleProperties(process.argv.slice(2));
   let checkOnly = false;
   let minFreeGiB = DEFAULT_MIN_FREE_GIB;
   const gradleArgs = [];
@@ -76,17 +101,37 @@ function printMemoryGateResult(freeMemoryGiB, minFreeGiB) {
 }
 
 /**
- * 在内存通过后启动 Android 工程的 Gradle Wrapper，并透传原始 Gradle 参数。
+ * 解析用于运行 Gradle Wrapper 主类的 Java 可执行文件。
+ * @returns {string} JAVA_HOME 内的 java，或依赖 PATH 解析的 java。
+ */
+function resolveJavaExecutable() {
+  // 与 Wrapper 一样优先使用指定 JDK，未指定时由系统 PATH 选择。
+  const javaHome = process.env.JAVA_HOME?.trim();
+  if (!javaHome) return 'java';
+  return path.join(javaHome, 'bin', 'java.exe');
+}
+
+/**
+ * 在内存通过后启动 Gradle Wrapper，并以参数数组透传原始 Gradle 参数。
+ *
+ * Windows 上绕过 gradlew.bat 和 cmd 的二次拆分，避免 -Pxxx.yyy 被错误解析成独立任务。
  * @param {string[]} gradleArgs 需要传给 Gradle Wrapper 的参数。
  * @returns {Promise<number>} Gradle Wrapper 的退出码。
  */
 function runGradle(gradleArgs) {
-  const wrapper = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
+  // Windows 沿用 Wrapper 的内存上限，直接把 Gradle 参数作为数组传给 Java。
+  const windows = process.platform === 'win32';
+  const command = windows ? resolveJavaExecutable() : './gradlew';
+  const wrapperArgs = windows
+    ? ['-Xmx64m', '-Xms64m', '-cp', path.join(androidDirectory, 'gradle', 'wrapper', 'gradle-wrapper.jar'), 'org.gradle.wrapper.GradleWrapperMain', ...gradleArgs]
+    : gradleArgs;
+
+  // 将 Wrapper 的退出结果交回门禁脚本，保留 Gradle 的日志与失败状态。
   return new Promise((resolve, reject) => {
-    const child = spawn(wrapper, gradleArgs, {
+    const child = spawn(command, wrapperArgs, {
       cwd: androidDirectory,
       stdio: 'inherit',
-      shell: process.platform === 'win32',
+      shell: false,
     });
     child.on('error', reject);
     child.on('exit', (code, signal) => {
