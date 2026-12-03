@@ -87,9 +87,9 @@ class NativeSearchDeviceTest {
                     onOpenArticle = { slug, _ -> openedArticles += slug },
                     onOpenTopic = { _, _ -> },
                     onOpenCollection = { _, _ -> },
-                    onOpenUser = {},
-                    onOpenAnnouncement = {},
-                    onOpenGroup = {},
+                    onOpenUser = { _, _ -> },
+                    onOpenAnnouncement = { _, _ -> },
+                    onOpenGroup = { _, _ -> },
                     onOpenEntry = {},
                     onOpenResourceCatalog = {},
                 )
@@ -137,9 +137,9 @@ class NativeSearchDeviceTest {
                     onOpenArticle = { _, _ -> },
                     onOpenTopic = { _, _ -> },
                     onOpenCollection = { _, _ -> },
-                    onOpenUser = {},
-                    onOpenAnnouncement = {},
-                    onOpenGroup = {},
+                    onOpenUser = { _, _ -> },
+                    onOpenAnnouncement = { _, _ -> },
+                    onOpenGroup = { _, _ -> },
                     onOpenEntry = {},
                     onOpenResourceCatalog = {},
                 )
@@ -167,6 +167,50 @@ class NativeSearchDeviceTest {
         waitRequest(predicate = { it.contains("scope=articles") && it.contains("category=tutorial") && it.contains("sort=latest") && it.contains("page=1") })
     }
 
+    /** 验证用户、群聊和公告结果都把点击瞬间的搜索状态交给宿主保存。 */
+    @Test
+    fun openingSearchSecondaryResultsCapturesSearchState() {
+        // 分别记录三类入口的回调，确认它们携带同一个查询、范围和页码快照。
+        val users = mutableListOf<Pair<String, NativeSearchScreenState>>()
+        val groups = mutableListOf<Pair<Int, NativeSearchScreenState>>()
+        val announcements = mutableListOf<Pair<Int, NativeSearchScreenState>>()
+        host.setContent {
+            HlovetTheme {
+                NativeSearchScreen(
+                    session = null,
+                    initialQuery = "guide",
+                    onBack = {},
+                    onOpenArticle = { _, _ -> },
+                    onOpenTopic = { _, _ -> },
+                    onOpenCollection = { _, _ -> },
+                    onOpenUser = { username, state -> users += username to state },
+                    onOpenAnnouncement = { id, state -> announcements += id to state },
+                    onOpenGroup = { group, state -> groups += group.id to state },
+                    onOpenEntry = {},
+                    onOpenResourceCatalog = {},
+                )
+            }
+        }
+        waitTag("native-search-user-7")
+
+        // 逐个点击多类型结果，验证状态捕获不依赖异步搜索状态回传。
+        compose.onNodeWithTag("native-search-user-7").performClick()
+        scrollToResult(hasTestTag("native-search-group-10"))
+        compose.onNodeWithTag("native-search-group-10").performClick()
+        scrollToResult(hasTestTag("native-search-announcement-12"))
+        compose.onNodeWithTag("native-search-announcement-12").performClick()
+
+        assertEquals("search-user", users.single().first)
+        assertEquals(10, groups.single().first)
+        assertEquals(12, announcements.single().first)
+        listOf(users.single().second, groups.single().second, announcements.single().second).forEach { state ->
+            assertEquals("guide", state.query)
+            assertEquals("all", state.scopeFilter)
+            assertEquals("relevance", state.sort)
+            assertEquals(1, state.page)
+        }
+    }
+
     /** 验证长列表第二页打开文章时，点击瞬间的筛选、排序、页码与滚动锚点一并传给宿主。 */
     @Test
     fun openingArticleCapturesLatestSearchStateAndScrollAnchor() {
@@ -181,9 +225,9 @@ class NativeSearchDeviceTest {
                     onOpenArticle = { _, state -> clickedStates += state },
                     onOpenTopic = { _, _ -> },
                     onOpenCollection = { _, _ -> },
-                    onOpenUser = {},
-                    onOpenAnnouncement = {},
-                    onOpenGroup = {},
+                    onOpenUser = { _, _ -> },
+                    onOpenAnnouncement = { _, _ -> },
+                    onOpenGroup = { _, _ -> },
                     onOpenEntry = {},
                     onOpenResourceCatalog = {},
                 )
@@ -240,9 +284,9 @@ class NativeSearchDeviceTest {
                     onOpenArticle = { slug, state -> targets += "$slug:${state.query}" },
                     onOpenTopic = { slug, state -> targets += "$slug:${state.query}" },
                     onOpenCollection = { _, _ -> },
-                    onOpenUser = {},
-                    onOpenAnnouncement = {},
-                    onOpenGroup = {},
+                    onOpenUser = { _, _ -> },
+                    onOpenAnnouncement = { _, _ -> },
+                    onOpenGroup = { _, _ -> },
                     onOpenEntry = {},
                     onOpenResourceCatalog = { state -> targets += "catalog:${state.query}" },
                 )

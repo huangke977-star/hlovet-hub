@@ -114,7 +114,23 @@ private data class SearchDiscoveryFallback(
     val resources: List<NativeResourceCatalogItem>,
 )
 
-/** 展示全站搜索及历史、筛选和多类型结果；无匹配时提供可继续浏览的站内内容。 */
+/**
+ * 展示全站搜索、历史、筛选和多类型结果；无匹配时提供可继续浏览的站内内容。
+ *
+ * @param session 当前登录会话；空值表示以匿名身份读取公开搜索内容。
+ * @param initialQuery 从站内搜索入口传入的初始关键词。
+ * @param initialState 页面恢复或 PC 搜索链接解析出的完整查询状态。
+ * @param onStateChanged 查询条件或可视列表锚点变化时向宿主报告最新状态。
+ * @param onBack 用户离开搜索页时执行的宿主导航回调。
+ * @param onOpenArticle 打开文章时接收文章 slug 和点击瞬间的搜索状态。
+ * @param onOpenTopic 打开专题时接收专题 slug 和点击瞬间的搜索状态。
+ * @param onOpenCollection 打开合集时接收合集标识和点击瞬间的搜索状态。
+ * @param onOpenUser 打开用户主页时接收用户名和点击瞬间的搜索状态。
+ * @param onOpenAnnouncement 打开公告时接收公告标识和点击瞬间的搜索状态。
+ * @param onOpenGroup 打开群聊时接收群聊信息和点击瞬间的搜索状态。
+ * @param onOpenEntry 打开导航或工具结果时接收对应入口信息。
+ * @param onOpenResourceCatalog 打开完整积分资源目录时接收点击瞬间的搜索状态。
+ */
 @Composable
 internal fun NativeSearchScreen(
     session: NativeSession?,
@@ -125,9 +141,9 @@ internal fun NativeSearchScreen(
     onOpenArticle: (String, NativeSearchScreenState) -> Unit,
     onOpenTopic: (String, NativeSearchScreenState) -> Unit,
     onOpenCollection: (Int, NativeSearchScreenState) -> Unit,
-    onOpenUser: (String) -> Unit,
-    onOpenAnnouncement: (Int) -> Unit,
-    onOpenGroup: (NativeSearchChatGroup) -> Unit,
+    onOpenUser: (String, NativeSearchScreenState) -> Unit,
+    onOpenAnnouncement: (Int, NativeSearchScreenState) -> Unit,
+    onOpenGroup: (NativeSearchChatGroup, NativeSearchScreenState) -> Unit,
     onOpenEntry: (NativeSearchEntry) -> Unit,
     onOpenResourceCatalog: (NativeSearchScreenState) -> Unit,
 ) {
@@ -470,7 +486,13 @@ internal fun NativeSearchScreen(
                 if ((scopeFilter == "all" || scopeFilter == "users") && data.users.items.isNotEmpty()) {
                     item { SearchGroupHeader(nativePhrase("用户", "Users"), data.users.total, Icons.Filled.Person) }
                     items(data.users.items, key = { "user-${it.id}" }) { user ->
-                        SearchRow(user.nickname, "@${user.username}${user.roleName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}${user.bio.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()}", Icons.Filled.Person) { onOpenUser(user.username) }
+                        SearchRow(
+                            user.nickname,
+                            "@${user.username}${user.roleName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}${user.bio.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()}",
+                            Icons.Filled.Person,
+                            testTag = "native-search-user-${user.id}",
+                            onClick = { onOpenUser(user.username, currentSearchState()) },
+                        )
                     }
                 }
                 if ((scopeFilter == "all" || scopeFilter == "navigation") && data.navigation.items.isNotEmpty()) {
@@ -500,13 +522,25 @@ internal fun NativeSearchScreen(
                 if ((scopeFilter == "all" || scopeFilter == "groups") && data.groups.items.isNotEmpty()) {
                     item { SearchGroupHeader(nativePhrase("群聊", "Groups"), data.groups.total, Icons.Filled.Groups) }
                     items(data.groups.items, key = { "group-${it.id}" }) { group ->
-                        SearchRow(group.name, "${if (group.isMember) nativePhrase("已加入", "Joined") else nativePhrase("可申请加入", "Joinable")} · ${group.memberCount} ${nativePhrase("人", "members")}${group.announcement.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()}", Icons.Filled.Groups) { onOpenGroup(group) }
+                        SearchRow(
+                            group.name,
+                            "${if (group.isMember) nativePhrase("已加入", "Joined") else nativePhrase("可申请加入", "Joinable")} · ${group.memberCount} ${nativePhrase("人", "members")}${group.announcement.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()}",
+                            Icons.Filled.Groups,
+                            testTag = "native-search-group-${group.id}",
+                            onClick = { onOpenGroup(group, currentSearchState()) },
+                        )
                     }
                 }
                 if ((scopeFilter == "all" || scopeFilter == "announcements") && data.announcements.items.isNotEmpty()) {
                     item { SearchGroupHeader(nativePhrase("站点公告", "Site announcements"), data.announcements.total, Icons.Filled.NotificationsNone) }
                     items(data.announcements.items, key = { "announcement-${it.id}" }) { announcement ->
-                        SearchRow(announcement.title, announcement.summary.ifBlank { if (announcement.pinned) nativePhrase("置顶公告", "Pinned announcement") else nativePhrase("打开查看详情", "Open details") }, Icons.Filled.NotificationsNone) { onOpenAnnouncement(announcement.id) }
+                        SearchRow(
+                            announcement.title,
+                            announcement.summary.ifBlank { if (announcement.pinned) nativePhrase("置顶公告", "Pinned announcement") else nativePhrase("打开查看详情", "Open details") },
+                            Icons.Filled.NotificationsNone,
+                            testTag = "native-search-announcement-${announcement.id}",
+                            onClick = { onOpenAnnouncement(announcement.id, currentSearchState()) },
+                        )
                     }
                 }
                 if (maxPages > 1) {

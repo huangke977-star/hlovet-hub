@@ -260,7 +260,7 @@ internal sealed interface DetailTarget {
 private sealed interface NativeDetailBackTarget {
     /** 返回账号页面；资源中心从搜索打开时携带更上层的搜索位置。 */
     data class Account(val target: AccountTarget, val searchParent: NativeSearchScreenState? = null) : NativeDetailBackTarget
-    data class PublicProfile(val username: String) : NativeDetailBackTarget
+    data class PublicProfile(val username: String, val profileParent: NativeProfileBackTarget? = null) : NativeDetailBackTarget
     data class Detail(val target: DetailTarget, val parent: NativeDetailBackTarget? = null) : NativeDetailBackTarget
     data class Search(val state: NativeSearchScreenState) : NativeDetailBackTarget
 }
@@ -290,10 +290,14 @@ internal class NativeDiscoverState {
     val listState = LazyListState()
 }
 
-private data class NativeProfileBackTarget(
-    val target: DetailTarget,
-    val detailBackTarget: NativeDetailBackTarget?,
-)
+/** 记录个人主页关闭后的返回位置，支持从详情页和搜索页进入的两种来源。 */
+private sealed interface NativeProfileBackTarget {
+    /** 从详情页进入个人主页，关闭后恢复原详情及其上级返回链。 */
+    data class Detail(val target: DetailTarget, val detailBackTarget: NativeDetailBackTarget?) : NativeProfileBackTarget
+
+    /** 从搜索页进入个人主页，关闭后恢复点击瞬间的搜索条件和滚动位置。 */
+    data class Search(val state: NativeSearchScreenState) : NativeProfileBackTarget
+}
 
 private enum class NativeMessageOperation {
     Recall,
@@ -770,6 +774,9 @@ private fun HlovetMobilePreview(
     var searchEntryId by remember { mutableIntStateOf(0) }
     var searchState by remember { mutableStateOf(NativeSearchScreenState()) }
     var resourceCenterSearchBack by remember { mutableStateOf<NativeSearchScreenState?>(null) }
+    var announcementSearchBack by remember { mutableStateOf<NativeSearchScreenState?>(null) }
+    var conversationSearchBack by remember { mutableStateOf<NativeSearchScreenState?>(null) }
+    var conversationSearchReturnTab by remember { mutableStateOf<Int?>(null) }
     var conversationTarget by remember { mutableStateOf<ConversationTarget?>(null) }
     var pendingMessagesRoute by remember { mutableStateOf<PendingMessagesRoute?>(null) }
     var pendingMessagesRouteUrl by remember { mutableStateOf<String?>(null) }
@@ -935,6 +942,10 @@ private fun HlovetMobilePreview(
         profileBackTarget = null
         searchVisible = false
         searchState = NativeSearchScreenState()
+        // 独立导航会清除详情返回期间暂存的搜索快照，避免状态泄漏到其他入口。
+        announcementSearchBack = null
+        conversationSearchBack = null
+        conversationSearchReturnTab = null
         resourceCenterSearchBack = null
         conversationTarget = null
         pendingMessagesRoute = null
@@ -962,15 +973,39 @@ private fun HlovetMobilePreview(
         // 退出搜索流程时清空宿主可见状态，避免下次独立打开搜索意外恢复旧条件。
         searchVisible = false
         searchState = NativeSearchScreenState()
+        announcementSearchBack = null
+        conversationSearchBack = null
+        conversationSearchReturnTab = null
     }
 
-    /** 关闭账号页面；资源中心从搜索打开时返回搜索并恢复当时的条件和滚动位置。 */
+    /** 关闭账号页面；资源中心或公告从搜索打开时恢复原查询、筛选、分页和滚动位置。 */
     fun closeAccountTarget() {
-        // 只有资源中心持有此返回位置，其他账号页继续返回原有入口。
-        val searchParent = resourceCenterSearchBack.takeIf { accountTarget == AccountTarget.ResourceCenter }
+        // 依据当前账号页选择对应的搜索来源快照，其他账号页没有搜索返回目标。
+        val searchParent = resourceCenterSearchBack.takeIf { accountTarget == AccountTarget.ResourceCenter } ?:
+            announcementSearchBack.takeIf { accountTarget == AccountTarget.Announcements }
+
+        // 先消费账号目标和返回快照，避免恢复搜索后重复使用旧账号导航状态。
         accountTarget = null
         resourceCenterSearchBack = null
+        announcementSearchBack = null
+
+        // 从搜索进入时恢复点击瞬间的搜索位置，其他入口保持现有返回页面。
         if (searchParent != null) {
+            searchState = searchParent
+            searchVisible = true
+        }
+    }
+
+    /** 关闭从搜索结果打开的会话并恢复搜索条件；普通会话关闭后回到当前主页面。 */
+    fun closeConversationTarget() {
+        // 搜索入口只保存点击瞬间的快照，消费后立即清空，避免后续普通会话误返回搜索页。
+        val searchParent = conversationSearchBack
+        val searchReturnTab = conversationSearchReturnTab
+        conversationTarget = null
+        conversationSearchBack = null
+        conversationSearchReturnTab = null
+        if (searchParent != null) {
+            if (searchReturnTab != null) selectedTab = searchReturnTab
             searchState = searchParent
             searchVisible = true
         }
@@ -1015,12 +1050,15 @@ private fun HlovetMobilePreview(
         detailBackTarget = null
         detailTarget = null
         when (backTarget) {
-            // 账号页和个人页保持原有返回行为。
+            // 账号页按来源恢复；个人主页继续保留进入它之前的完整导航链。
             is NativeDetailBackTarget.Account -> {
                 accountTarget = backTarget.target
                 resourceCenterSearchBack = backTarget.searchParent
             }
-            is NativeDetailBackTarget.PublicProfile -> publicProfileTarget = backTarget.username
+            is NativeDetailBackTarget.PublicProfile -> {
+                publicProfileTarget = backTarget.username
+                profileBackTarget = backTarget.profileParent
+            }
             is NativeDetailBackTarget.Detail -> {
                 // 子详情逐层返回，并把更上层的返回目标继续留在栈顶。
                 detailBackTarget = backTarget.parent
@@ -1035,21 +1073,36 @@ private fun HlovetMobilePreview(
         }
     }
 
+    /** 从详情作者入口打开个人主页，并保留详情及其上级页面的逐层返回链。 */
     fun openProfileFromDetail(username: String, target: DetailTarget, parent: NativeDetailBackTarget?) {
+        // 空用户名没有可访问的公开主页，不改变当前详情状态。
         if (username.isBlank()) return
+
+        // 保存被暂时遮挡的详情和父级返回目标，关闭个人主页时按原层级恢复。
         detailTarget = null
         detailBackTarget = null
-        profileBackTarget = NativeProfileBackTarget(target, parent)
+        profileBackTarget = NativeProfileBackTarget.Detail(target, parent)
         publicProfileTarget = username
     }
 
+    /** 关闭个人主页并恢复其来源页面，搜索来源同时恢复查询、筛选和滚动锚点。 */
     fun closePublicProfile() {
+        // 先取走并清除返回目标，避免同一主页关闭动作重复消费旧状态。
         val backTarget = profileBackTarget
         profileBackTarget = null
         publicProfileTarget = null
-        if (backTarget != null) {
-            detailTarget = backTarget.target
-            detailBackTarget = backTarget.detailBackTarget
+
+        // 按打开来源恢复详情链或搜索页；独立打开的主页关闭后回到主页面。
+        when (backTarget) {
+            is NativeProfileBackTarget.Detail -> {
+                detailTarget = backTarget.target
+                detailBackTarget = backTarget.detailBackTarget
+            }
+            is NativeProfileBackTarget.Search -> {
+                searchState = backTarget.state
+                searchVisible = true
+            }
+            null -> Unit
         }
     }
 
@@ -1972,7 +2025,7 @@ private fun HlovetMobilePreview(
                 unsubscribeToken != null -> unsubscribeToken = null
                 searchVisible -> closeSearchTarget()
                 publicProfileTarget != null -> closePublicProfile()
-                conversationTarget != null -> conversationTarget = null
+                conversationTarget != null -> closeConversationTarget()
                 groupScreenVisible -> groupScreenVisible = false
                 detailTarget != null -> closeDetailTarget()
                 accountTarget != null -> closeAccountTarget()
@@ -2106,20 +2159,24 @@ private fun HlovetMobilePreview(
                                     }
                             }
                         },
-                        onOpenUser = { username ->
-                            clearOpenTarget()
+                        onOpenUser = { username, clickedState ->
+                            profileBackTarget = NativeProfileBackTarget.Search(clickedState)
+                            searchVisible = false
                             publicProfileTarget = username
                         },
-                        onOpenAnnouncement = { id ->
+                        onOpenAnnouncement = { id, clickedState ->
                             searchVisible = false
+                            announcementSearchBack = clickedState
                             announcementTargetId = id
                             accountTarget = AccountTarget.Announcements
                         },
-                        onOpenGroup = { group ->
+                        onOpenGroup = { group, clickedState ->
                             if (session == null) {
                                 showNativeNotice(nativePhrase("登录后才能打开群聊。", "Sign in to open group chats."))
                             } else {
                                 searchVisible = false
+                                conversationSearchBack = clickedState
+                                conversationSearchReturnTab = selectedTab
                                 selectedTab = 3
                                 conversationTarget = ConversationTarget(
                                     NativeConversationPreview(
@@ -2151,13 +2208,18 @@ private fun HlovetMobilePreview(
                         onBack = ::closePublicProfile,
                         onLogin = { loginVisible = true },
                         onOpenArticle = { article ->
-                            openDetailTarget(DetailTarget.Article(article), NativeDetailBackTarget.PublicProfile(publicProfileTarget!!))
+                            openDetailTarget(DetailTarget.Article(article), NativeDetailBackTarget.PublicProfile(publicProfileTarget!!, profileBackTarget))
                         },
                         onOpenCollection = { collection ->
-                            openDetailTarget(DetailTarget.Collection(collection), NativeDetailBackTarget.PublicProfile(publicProfileTarget!!))
+                            openDetailTarget(DetailTarget.Collection(collection), NativeDetailBackTarget.PublicProfile(publicProfileTarget!!, profileBackTarget))
                         },
                         onOpenConversation = { conversation ->
+                            // 个人主页从搜索进入时，会话关闭后仍应回到原搜索位置。
+                            val searchParent = (profileBackTarget as? NativeProfileBackTarget.Search)?.state
                             publicProfileTarget = null
+                            profileBackTarget = null
+                            conversationSearchBack = searchParent
+                            conversationSearchReturnTab = searchParent?.let { selectedTab }
                             selectedTab = 3
                             conversationTarget = ConversationTarget(conversation)
                         },
@@ -2249,7 +2311,7 @@ private fun HlovetMobilePreview(
                     } else if (accountTarget == AccountTarget.Announcements) {
                         NativeAnnouncementsScreen(
                             session = session,
-                            onBack = { accountTarget = null },
+                            onBack = ::closeAccountTarget,
                             initialAnnouncementId = announcementTargetId,
                         )
                     } else if (accountTarget == AccountTarget.Feedback) {
@@ -2671,7 +2733,7 @@ private fun HlovetMobilePreview(
                             target = currentConversationTarget,
                             session = session,
                             callLauncher = nativeCallLauncher,
-                            onBack = { conversationTarget = null },
+                            onBack = ::closeConversationTarget,
                             onReauthenticate = { complete ->
                                 // 与全局通话共用主线程刷新队列，不并发轮换同一个 refresh token。
                                 scope.launch { requestSocketReauthentication { complete(it?.accessToken) } }
