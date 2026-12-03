@@ -191,9 +191,8 @@ class NativeSearchDeviceTest {
                 )
             }
         }
-        waitTag("native-search-user-7")
-
         // 逐个点击多类型结果，验证状态捕获不依赖异步搜索状态回传。
+        scrollToResult(hasTestTag("native-search-user-7"))
         compose.onNodeWithTag("native-search-user-7").performClick()
         scrollToResult(hasTestTag("native-search-group-10"))
         compose.onNodeWithTag("native-search-group-10").performClick()
