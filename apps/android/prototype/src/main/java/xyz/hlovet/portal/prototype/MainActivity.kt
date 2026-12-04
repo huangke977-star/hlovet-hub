@@ -10944,7 +10944,7 @@ internal fun NativeChatImagePreviewDialog(
                             bitmap = bitmap!!.asImageBitmap(),
                             contentDescription = attachment.name,
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().testTag("native-chat-image-preview-${attachment.id}"),
                         )
                         error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)

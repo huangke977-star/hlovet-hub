@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
@@ -129,8 +130,20 @@ class NativeProductionAnonymousTopicDeviceTest {
             val attachment = NativeAnonymousTopicApi.get(context, id).messages.flatMap { it.attachments }.single { it.originalName == name }
             assertEquals("image/png", attachment.mimeType)
             compose.onNode(thumbnail and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
-            waitFor(image and !hasAnyAncestor(dialog))
-            compose.onNode(image and !hasAnyAncestor(dialog), useUnmergedTree = true).assertIsDisplayed()
+            // 预览内容嵌套于详情语义树，使用原图节点标记避免祖先筛选误排除预览。
+            val previewClose = hasContentDescription("关闭图片预览") or hasContentDescription("Close image preview")
+            waitFor(previewClose)
+            compose.onNode(previewClose).assertIsDisplayed()
+            val previewImage = hasTestTag("native-chat-image-preview-${attachment.id}")
+            waitFor(previewImage)
+            compose.onNode(previewImage).assertIsDisplayed()
+            val original = requireNotNull(
+                NativeOfflineCache.loadCachedMediaFile(context, attachment.downloadUrl, NativeOfflineOwner.PUBLIC),
+            )
+            val decoded = requireNotNull(BitmapFactory.decodeFile(original.absolutePath))
+            assertEquals(32, decoded.width)
+            assertEquals(32, decoded.height)
+            decoded.recycle()
             device.pressBack()
 
             // 点赞只作用于本场景新发的消息，核对生产计数随页面提交变化。
