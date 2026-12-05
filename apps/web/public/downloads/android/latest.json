@@ -1,15 +1,15 @@
 {
   "platform": "android",
   "channel": "test",
-  "versionName": "1",
+  "versionName": "0.1.0",
   "versionCode": 1,
-  "fileName": "hlovet-latest.apk",
-  "apkUrl": "/downloads/android/hlovet-latest.apk",
-  "sizeBytes": 1569834,
-  "sha256": "09434806D909C7BE7C731BA91A13E7723E6DD3EBD6986A69FB7A7A604B13FF0F",
-  "updatedAt": "2026-07-30T16:07:38+08:00",
+  "fileName": "hlovet-native-0.1.0.apk",
+  "apkUrl": "https://github.com/huangke977-star/hlovet-hub/releases/download/android-native-v0.1.0/hlovet-native-0.1.0.apk",
+  "sizeBytes": 61868494,
+  "sha256": "B904B309C4C546CA75DD1A2AAB277ED7FCDC704528005B885A34E708D7322D10",
+  "updatedAt": "2026-12-05T19:09:09+08:00",
   "notes": [
-    "Android TWA 测试包，打开 https://5200918.xyz。",
-    "适合在 Android 手机或模拟器中侧载安装。"
+    "HLOVET Android 原生测试版，连接 https://5200918.xyz。",
+    "修复首次兴趣引导和发现页返回问题，支持游客打开离线阅读。"
   ]
 }
