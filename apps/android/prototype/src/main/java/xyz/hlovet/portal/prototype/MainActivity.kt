@@ -2962,13 +2962,12 @@ private fun HlovetMobilePreview(
                             selectedTab = 0
                         },
                         onOpenTarget = { target ->
-                            // 公开入口允许匿名打开，账号类和管理类入口仍由宿主统一检查会话。
-                            if (target == AccountTarget.Navigation || target == AccountTarget.Tools || target == AccountTarget.ResourceCenter || target == AccountTarget.Announcements || target == AccountTarget.Feedback || target == AccountTarget.Suggestions) {
-                                accountTarget = target
-                            } else if (session == null) {
-                                loginVisible = true
-                            } else {
-                                accountTarget = target
+                            // 离线阅读使用设备上的缓存，允许游客通过与公开入口相同的宿主路由打开。
+                            when (target) {
+                                AccountTarget.Navigation, AccountTarget.Tools, AccountTarget.ResourceCenter,
+                                AccountTarget.Announcements, AccountTarget.Feedback, AccountTarget.Suggestions,
+                                AccountTarget.Offline -> accountTarget = target
+                                else -> if (session == null) loginVisible = true else accountTarget = target
                             }
                         },
                     )
@@ -7010,7 +7009,7 @@ internal fun DiscoverScreen(
         else -> "recommended"
     }
 
-    /** 按内容类型重新读取第一页，并清理旧分页结果，避免筛选切换时混入上一种内容。 */
+    /** 按 mode 读取第一页，force 允许重载同一模式，sortOverride 用于提交尚未同步到界面的排序。 */
     fun loadDiscoveryMode(mode: String, force: Boolean = false, sortOverride: String? = null) {
         // 允许用户在上一组请求尚未完成时切换筛选；新请求会递增代际，旧回包只能被丢弃。
         if (!force && mode == discoveryMode && discoveryPage == 1) return
@@ -7018,6 +7017,7 @@ internal fun DiscoverScreen(
         discoveryState.needsReload = false
         // 新的一组发现条件从首条内容开始，避免用户误读上一组信息流的位置。
         discoveryState.scrollResetVersion += 1
+        // 新条件只接收本次请求的结果，并从第一页重建列表。
         val requestSort = discoverySort(mode, sortOverride)
         val requestId = discoveryRequestId + 1
         discoveryRequestId = requestId
@@ -7029,8 +7029,9 @@ internal fun DiscoverScreen(
         discoveryPage = 1
         canLoadMore = false
         scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
+            try {
+                // 加载新条件的第一页，只有当前请求可以更新宿主保留的列表。
+                val first = withContext(Dispatchers.IO) {
                     NativeDiscoveryApi.listDiscoveryPage(
                         session?.accessToken,
                         page = 1,
@@ -7040,7 +7041,6 @@ internal fun DiscoverScreen(
                         query = query,
                     )
                 }
-            }.onSuccess { first ->
                 if (requestId == discoveryRequestId) {
                     localArticles = first.articles
                     localTopics = first.topics
@@ -7048,13 +7048,20 @@ internal fun DiscoverScreen(
                     discoveryPage = 1
                     canLoadMore = first.totalPages > 1
                 }
-            }.onFailure {
+            } catch (cancelled: CancellationException) {
+                // 离开发现页会取消请求，返回后补读尚未完成的第一页。
+                if (requestId == discoveryRequestId) discoveryState.needsReload = true
+                throw cancelled
+            } catch (error: Exception) {
+                // 只有接口失败才显示错误，已被替换的请求不能影响新条件。
                 if (requestId == discoveryRequestId) {
                     discoveryState.needsReload = true
-                    loadMoreError = it.message ?: nativePhrase("切换发现内容失败，请稍后重试。", "Discover content could not be switched. Try again later.")
+                    loadMoreError = error.message ?: nativePhrase("切换发现内容失败，请稍后重试。", "Discover content could not be switched. Try again later.")
                 }
+            } finally {
+                // 当前请求结束后释放加载状态，便于返回页面时继续请求。
+                if (requestId == discoveryRequestId) loadingMore = false
             }
-            if (requestId == discoveryRequestId) loadingMore = false
         }
     }
 
@@ -7088,14 +7095,16 @@ internal fun DiscoverScreen(
 
     /** 追加当前发现模式的下一页，成功后按稳定 ID 合并并更新是否还有后续数据。 */
     fun loadMoreDiscovery() {
+        // 分页沿用当前筛选代际，并且只有确认存在下一页时才发起请求。
         if (loadingMore || !canLoadMore) return
         val nextPage = discoveryPage + 1
         val requestId = discoveryRequestId
         loadingMore = true
         loadMoreError = null
         scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
+            try {
+                // 已加载内容保留在宿主中，仅将本代际的下一页追加到列表。
+                val next = withContext(Dispatchers.IO) {
                     NativeDiscoveryApi.listDiscoveryPage(
                         session?.accessToken,
                         nextPage,
@@ -7105,7 +7114,6 @@ internal fun DiscoverScreen(
                         query = query,
                     )
                 }
-            }.onSuccess { next ->
                 if (requestId == discoveryRequestId) {
                     localArticles = (localArticles + next.articles).distinctBy { it.id }
                     localTopics = (localTopics + next.topics).distinctBy { it.id }
@@ -7113,12 +7121,18 @@ internal fun DiscoverScreen(
                     discoveryPage = nextPage
                     canLoadMore = nextPage < next.totalPages
                 }
-            }.onFailure {
+            } catch (cancelled: CancellationException) {
+                // 离开页面时保留已加载页码，返回后由列表位置继续触发分页。
+                throw cancelled
+            } catch (error: Exception) {
+                // 服务端分页失败时保留现有内容，并显示重试入口。
                 if (requestId == discoveryRequestId) {
-                    loadMoreError = it.message ?: nativePhrase("加载更多内容失败，请稍后重试。", "More content could not be loaded. Try again later.")
+                    loadMoreError = error.message ?: nativePhrase("加载更多内容失败，请稍后重试。", "More content could not be loaded. Try again later.")
                 }
+            } finally {
+                // 取消也释放当前页的加载状态，避免回到列表后无法继续滚动加载。
+                if (requestId == discoveryRequestId) loadingMore = false
             }
-            if (requestId == discoveryRequestId) loadingMore = false
         }
     }
 

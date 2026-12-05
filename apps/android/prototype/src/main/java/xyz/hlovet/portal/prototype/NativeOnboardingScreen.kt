@@ -43,7 +43,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
-/** First-run interest selection shared with the web onboarding contract. */
+/**
+ * 展示首次登录的兴趣引导，分别提交选中的专题和创作者。
+ * @param state 服务端返回的候选项及订阅状态
+ * @param saving 是否正在保存，保存期间禁用提交按钮
+ * @param error 保存失败时的提示，空值表示没有错误
+ * @param onComplete 提交两类候选项各自的编号
+ * @param onSkip 跳过本次选择并结束引导
+ */
 @Composable
 internal fun NativeOnboardingDialog(
     state: NativeOnboardingState,
@@ -52,6 +59,7 @@ internal fun NativeOnboardingDialog(
     onComplete: (topicIds: List<Int>, authorIds: List<Int>) -> Unit,
     onSkip: () -> Unit,
 ) {
+    // 回显已有订阅，并沿用服务端对两类候选项各自的数量限制。
     var selectedTopicIds by remember(state) {
         mutableStateOf(state.topics.filter { it.subscribed }.map { it.id }.take(3))
     }
@@ -59,7 +67,9 @@ internal fun NativeOnboardingDialog(
         mutableStateOf(state.authors.filter { it.subscribed }.map { it.id }.take(6))
     }
 
+    /** 切换编号为 id 的专题，最多保留三个已选专题。 */
     fun toggleTopic(id: Int) {
+        // 取消已有选择优先于数量限制，达到上限后仍可替换选项。
         selectedTopicIds = if (id in selectedTopicIds) {
             selectedTopicIds.filterNot { it == id }
         } else if (selectedTopicIds.size < 3) {
@@ -69,7 +79,9 @@ internal fun NativeOnboardingDialog(
         }
     }
 
+    /** 切换编号为 id 的创作者，最多保留六位已选创作者。 */
     fun toggleAuthor(id: Int) {
+        // 创作者独立计数，不占用专题名额。
         selectedAuthorIds = if (id in selectedAuthorIds) {
             selectedAuthorIds.filterNot { it == id }
         } else if (selectedAuthorIds.size < 6) {
@@ -79,6 +91,7 @@ internal fun NativeOnboardingDialog(
         }
     }
 
+    // 用户通过完成或跳过结束引导，返回键和外部点击不会丢弃当前选择。
     Dialog(
         onDismissRequest = {},
         properties = DialogProperties(
@@ -126,10 +139,11 @@ internal fun NativeOnboardingDialog(
                     item {
                         OnboardingSectionHeading(nativePhrase("兴趣专题", "Topics"), nativePhrase("已选 ${selectedTopicIds.size}/3", "${selectedTopicIds.size}/3 selected"))
                     }
+                    // 专题和创作者来自独立的数据表，列表键需要同时包含类型和编号。
                     if (state.topics.isEmpty()) {
                         item { OnboardingEmptyText(nativePhrase("暂时没有可选专题，之后可以在发现页浏览。", "No topics are available yet. You can browse them later in Discover.")) }
                     } else {
-                        items(state.topics, key = { it.id }) { topic ->
+                        items(state.topics, key = { "topic-${it.id}" }) { topic ->
                             OnboardingTopicRow(
                                 topic = topic,
                                 selected = topic.id in selectedTopicIds,
@@ -142,7 +156,7 @@ internal fun NativeOnboardingDialog(
                             Spacer(Modifier.height(5.dp))
                             OnboardingSectionHeading(nativePhrase("推荐创作者", "Creators"), nativePhrase("已选 ${selectedAuthorIds.size}/6", "${selectedAuthorIds.size}/6 selected"))
                         }
-                        items(state.authors, key = { it.id }) { author ->
+                        items(state.authors, key = { "author-${it.id}" }) { author ->
                             OnboardingAuthorRow(
                                 author = author,
                                 selected = author.id in selectedAuthorIds,
@@ -150,6 +164,7 @@ internal fun NativeOnboardingDialog(
                             )
                         }
                     }
+                    // 保存失败时保留当前选择，让用户可以就地重试。
                     if (!error.isNullOrBlank()) {
                         item {
                             Text(

@@ -1,6 +1,7 @@
 package xyz.hlovet.portal.prototype
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
@@ -226,6 +227,47 @@ class NativeDiscoverAnonymousLayoutDeviceTest {
             check(requestPaths.any { it.contains("search=race") && it.contains("sort=recommended") })
             check(requestPaths.any { it.contains("search=race") && it.contains("sort=latest") })
         }
+    }
+
+    /** 退出发现页会取消未完成的请求，返回后应加载原条件且不显示取消异常。 */
+    @Test
+    fun discoverReloadsInterruptedFirstPageAfterReturning() {
+        // 页面开关模拟底部导航切换，共用宿主状态保留原搜索条件。
+        delayRaceRecommendedResponse = true
+        val showDiscover = mutableStateOf(true)
+        val state = NativeDiscoverState()
+        host.setContent {
+            HlovetTheme {
+                if (showDiscover.value) {
+                    DiscoverScreen(
+                        scaffoldPadding = PaddingValues(),
+                        session = null,
+                        discoveryState = state,
+                        initialMode = "文章",
+                        initialQuery = "race",
+                        articles = emptyList(),
+                        topics = emptyList(),
+                        collections = emptyList(),
+                        onLogin = {},
+                    )
+                }
+            }
+        }
+
+        // 确认请求已发出后卸载页面，在回包结束后检查取消没有被记录为接口错误。
+        compose.waitUntil(15_000) { synchronized(requestPaths) { requestPaths.any { it.contains("search=race") } } }
+        compose.runOnIdle { showDiscover.value = false }
+        compose.waitUntil(15_000) { compose.runOnUiThread { !state.loadingMore } }
+        compose.runOnIdle {
+            assertEquals(null, state.loadMoreError)
+            assertTrue(state.needsReload)
+            showDiscover.value = true
+        }
+
+        // 原筛选重新加载后恢复首篇文章，不要求用户再次输入搜索词。
+        waitTag("discover-article-1")
+        compose.onNodeWithTag("discover-article-1").assertIsDisplayed()
+        synchronized(requestPaths) { assertEquals(2, requestPaths.count { it.contains("search=race") && it.contains("page=1&") }) }
     }
 
     /** 验证匿名页搜索筛选首行不被返回按钮挤压，并在触底后追加第二页匿名话题。 */
