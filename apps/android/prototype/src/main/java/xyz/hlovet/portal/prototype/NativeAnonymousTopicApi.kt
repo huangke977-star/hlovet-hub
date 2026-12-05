@@ -356,8 +356,9 @@ internal object NativeAnonymousTopicApi {
         isCreator = optBoolean("isCreator"),
     )
 
+    /** 解析话题摘要，拒绝缺少稳定正编号的响应项。 */
     private fun JSONObject.toSummary() = NativeAnonymousTopicSummary(
-        id = optInt("id"),
+        id = requirePositiveId(),
         title = optString("title", "未命名话题"),
         status = optString("status", "active"),
         isHidden = optBoolean("isHidden"),
@@ -379,8 +380,9 @@ internal object NativeAnonymousTopicApi {
         count = optInt("count"),
     )
 
+    /** 解析匿名消息，拒绝缺少稳定正编号的响应项。 */
     private fun JSONObject.toMessage() = NativeAnonymousTopicMessage(
-        id = optInt("id"),
+        id = requirePositiveId(),
         sequence = optInt("sequence"),
         body = optString("body"),
         nickname = optString("nickname").takeIf(String::isNotBlank),
@@ -391,13 +393,17 @@ internal object NativeAnonymousTopicApi {
         createdAt = optString("createdAt"),
     )
 
+    /** 解析话题列表并按稳定编号去重，避免分页边界产生重复列表项。 */
     private fun JSONArray?.toTopicSummaries(): List<NativeAnonymousTopicSummary> = buildList {
+        // 列表接口偶发重复项时只保留一次，避免首页和分页结果产生重复 Compose key。
         for (index in 0 until (this@toTopicSummaries?.length() ?: 0)) this@toTopicSummaries?.optJSONObject(index)?.let { add(it.toSummary()) }
-    }
+    }.distinctBy { it.id }
 
+    /** 解析详情消息并按稳定编号去重，避免弹窗内容产生重复消息项。 */
     private fun JSONArray?.toTopicMessages(): List<NativeAnonymousTopicMessage> = buildList {
+        // 详情窗口和历史边界都按服务端消息编号去重，保证弹窗 key 始终唯一。
         for (index in 0 until (this@toTopicMessages?.length() ?: 0)) this@toTopicMessages?.optJSONObject(index)?.let { add(it.toMessage()) }
-    }
+    }.distinctBy { it.id }
 
     /** 解析消息附件供行内预览使用，服务端未提供缩略图时保留空值。 */
     private fun JSONArray?.toArticleAttachments(): List<NativeArticleAttachment> = buildList {
@@ -406,7 +412,7 @@ internal object NativeAnonymousTopicApi {
             this@toArticleAttachments?.optJSONObject(index)?.let { value ->
                 add(
                     NativeArticleAttachment(
-                        id = value.optInt("id"),
+                        id = value.requirePositiveId(),
                         kind = value.optString("kind"),
                         originalName = value.optString("originalName", "附件"),
                         mimeType = value.optString("mimeType"),
@@ -416,6 +422,14 @@ internal object NativeAnonymousTopicApi {
                     ),
                 )
             }
+        }
+    }.distinctBy { it.id }
+
+    /** 读取需要用于客户端稳定键的正编号，响应缺失时直接终止当前请求。 */
+    private fun JSONObject.requirePositiveId(): Int {
+        // 无效编号无法安全绑定列表状态、消息互动或附件预览，不能继续交给界面层。
+        return optInt("id").also { id ->
+            check(id > 0) { nativePhrase("匿名内容编号无效。", "The anonymous content id is invalid.") }
         }
     }
 }

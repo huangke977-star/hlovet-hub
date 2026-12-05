@@ -121,6 +121,18 @@ private fun NativeAnonymousTopicSummary.acceptsMessages(): Boolean {
     return status == "active" && !isHidden
 }
 
+/** 合并历史消息与当前窗口，保留当前窗口中同编号消息的最新互动状态。 */
+private fun mergeAnonymousTopicMessages(
+    olderMessages: List<NativeAnonymousTopicMessage>,
+    currentMessages: List<NativeAnonymousTopicMessage>,
+): List<NativeAnonymousTopicMessage> {
+    // 历史回包可能覆盖当前窗口的边界消息，先排除已存在的编号，再按当前阅读顺序保留消息。
+    val currentIds = currentMessages.map { it.id }.toSet()
+    return olderMessages.filterNot { it.id in currentIds }
+        .plus(currentMessages)
+        .distinctBy { it.id }
+}
+
 /** 展示 session 对应的匿名列表与讨论弹窗；management 仅用于审核入口，onBack 返回宿主。
  * @param session 当前登录会话；为空时按访客身份访问公开匿名内容。
  * @param management 是否来自管理员审核入口；开启时必须校验管理员权限和登录令牌。
@@ -319,10 +331,10 @@ internal fun NativeAnonymousTopicsScreen(
                 // 只有当前详情代际仍有效时，才合并消息并打开对应话题。
                 if (topicRequestGeneration.isCurrent(requestGeneration)) {
                     val opened = topic
-                    topic = if (beforeSequence != null && opened?.summary?.id == id) {
-                        val known = opened.messages.map { it.id }.toSet()
-                        result.copy(messages = result.messages.filterNot { it.id in known } + opened.messages)
+                    val detail = if (beforeSequence != null && opened?.summary?.id == id) {
+                        result.copy(messages = mergeAnonymousTopicMessages(result.messages, opened.messages))
                     } else result
+                    topic = detail
                 }
             }.onFailure {
                 // 加载失败保留原阅读内容，并按当前目标记录独立重试入口；动作错误仍使用 detailError。
