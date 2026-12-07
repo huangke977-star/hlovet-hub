@@ -246,6 +246,31 @@ class NativeAdminFormTest {
         dialogText("Delete unavailable").assertIsDisplayed()
     }
 
+    /** 后台专题加载应遵守文章分页上限，并允许收录第二页的已发布文章。 */
+    @Test
+    fun topicCanSelectPublishedArticleFromSecondPage() {
+        // 模拟生产列表只接受合法页长和已发布状态，第 2 页提供一篇候选文章。
+        responseOverride = { request ->
+            val url = request.requestUrl!!
+            if (url.encodedPath != "/articles/admin") {
+                null
+            } else if (url.queryParameter("pageSize") != "50" || url.queryParameter("status") != "published") {
+                json(JSONObject().put("message", "Invalid article query"), 400)
+            } else {
+                val pageNumber = url.queryParameter("page")!!.toInt()
+                val items = if (pageNumber == 2) JSONArray().put(JSONObject().put("id", 42).put("title", "Second page article")) else JSONArray()
+                json(page(items).put("page", pageNumber).put("pageSize", 50).put("totalPages", 2))
+            }
+        }
+        // 从新建表单收录第二页文章，检查选中数和后台分页请求数。
+        show { NativeTopicManagementScreen(session, {}, {}) }
+        waitText("Test topic")
+        compose.onNodeWithContentDescription("新建专题").performClick()
+        dialogText("Second page article").performScrollTo().performClick()
+        dialogText("已收录文章（1）").performScrollTo().assertIsDisplayed()
+        assertEquals(2, count("GET", "/articles/admin"))
+    }
+
     @Test
     fun topicRoleValidationIsVisibleWithoutSendingMutation() {
         show { NativeTopicManagementScreen(session, {}, {}) }
@@ -475,7 +500,7 @@ class NativeAdminFormTest {
             "/announcements/admin" -> json(page(JSONArray().apply { announcement?.let { put(it) } }))
             "/portal/admin" -> json(JSONObject().put("categories", JSONArray().put(category)))
             "/discovery/admin/topics" -> json(page(JSONArray().put(topic)))
-            "/articles/mine" -> json(page())
+            "/articles/admin" -> json(page())
             "/resources/admin/deliveries" -> json(page(JSONArray("""[{"id":51,"article":{"title":"Fixture resource"},"status":"unlocked"}]""")))
             "/resources/admin/points/adjustments" -> json(page())
             else -> json(JSONObject().put("message", "Unexpected fixture GET $path"), 404)

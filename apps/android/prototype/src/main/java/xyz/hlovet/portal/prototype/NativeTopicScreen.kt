@@ -67,7 +67,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val TOPIC_COVER_LIMIT_BYTES = 10L * 1024L * 1024L
+private const val TOPIC_ARTICLE_PAGE_SIZE = 50
 
+/** 管理专题及收录文章，按 session 判断后台权限，通过 onBack 返回、通过 onOpenArticle 打开文章。 */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun NativeTopicManagementScreen(
@@ -108,7 +110,9 @@ internal fun NativeTopicManagementScreen(
 
     val selected = topics.firstOrNull { it.id == selectedId }
 
+    /** 刷新当前管理员可维护的专题、可收录文章和可见角色，并保留有效的选中专题。 */
     fun loadData() {
+        // 登录状态与后台角色共同决定是否允许请求管理数据。
         val currentToken = token
         if (!canManage || currentToken.isNullOrBlank()) {
             loading = false
@@ -121,16 +125,27 @@ internal fun NativeTopicManagementScreen(
             runCatching {
                 withContext(Dispatchers.IO) {
                     val topicResult = NativeTopicApi.list(currentToken)
-                    val articleResult = NativeArticleApi.listMine(currentToken, page = 1, pageSize = 100).items
+                    // 与 PC 一致，从后台读取全站已发布文章，并遵守接口每页最多 50 篇的限制。
+                    val firstPage = NativeArticleApi.listAdminArticles(currentToken, pageSize = TOPIC_ARTICLE_PAGE_SIZE, status = "published")
+                    val articleResult = buildList {
+                        addAll(firstPage.items)
+                        for (page in 2..firstPage.totalPages) {
+                            addAll(NativeArticleApi.listAdminArticles(currentToken, page, TOPIC_ARTICLE_PAGE_SIZE, status = "published").items)
+                        }
+                    }.distinctBy { it.id }
                     val roleResult = NativeRoleApi.listRoles()
                     Triple(topicResult, articleResult, roleResult)
                 }
             }.onSuccess { (nextTopics, nextArticles, nextRoles) ->
+                // 三类数据全部读取成功后再更新表单，刷新时保留仍然存在的专题。
                 topics = nextTopics
                 articles = nextArticles
                 roles = nextRoles
                 if (selectedId == null || nextTopics.none { it.id == selectedId }) selectedId = nextTopics.firstOrNull()?.id
-            }.onFailure { error = it.message ?: nativePhrase("专题加载失败，请稍后重试。", "Could not load topics. Please try again.") }
+            }.onFailure {
+                // 保留上一次成功读取的数据，提示管理员重试。
+                error = it.message ?: nativePhrase("专题加载失败，请稍后重试。", "Could not load topics. Please try again.")
+            }
             loading = false
         }
     }
@@ -404,7 +419,8 @@ internal fun NativeTopicManagementScreen(
                             onReordered = { editorArticleIds = it },
                             onRemove = ::toggleArticle,
                         )
-                        articles.filterNot { it.id in editorArticleIds }.take(100).forEach { article ->
+                        // 候选按文章 ID 排除已收录项，后续分页的文章同样可选。
+                        articles.filterNot { it.id in editorArticleIds }.forEach { article ->
                             Row(Modifier.fillMaxWidth().clickable(enabled = !saving) { toggleArticle(article.id) }, verticalAlignment = Alignment.CenterVertically) {
                                 HlovetCheckbox(false, { toggleArticle(article.id) }, enabled = !saving)
                                 Text(article.title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
