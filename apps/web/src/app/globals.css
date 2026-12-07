@@ -396,7 +396,7 @@
 .admin-overview-item-copy { display: grid; min-width: 0; gap: 3px; }
 .admin-overview-item-copy strong { overflow: hidden; font-size: 0.8rem; text-overflow: ellipsis; white-space: nowrap; }
 .admin-overview-item-copy small { overflow: hidden; color: var(--muted); font-size: 0.66rem; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
-.admin-overview-item-arrow { color: var(--muted); transform: rotate(90deg); }
+.admin-overview-item-arrow { color: var(--muted); }
 .deleted-users-page .admin-search-field { display: flex; align-items: center; gap: 7px; }
 .deleted-users-page .admin-search-field input { min-width: min(360px, 45vw); }
 .deleted-user-modal { display: grid; width: min(760px, calc(100vw - 28px)); max-height: min(760px, calc(100vh - 40px)); overflow: hidden; border: 1px solid var(--control-line); border-radius: 9px; background: var(--panel); box-shadow: var(--panel-shadow); }

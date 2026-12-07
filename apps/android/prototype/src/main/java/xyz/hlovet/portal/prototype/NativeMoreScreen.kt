@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Build
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Topic
@@ -44,7 +46,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** “更多”页只负责组织低频入口，不承载具体业务请求或权限判断。 */
+/**
+ * 按浏览、个人功能和站点管理分组展示“更多”页入口，点击后交给宿主打开页面。
+ * @param scaffoldPadding 底部导航等外层界面预留的内边距。
+ * @param session 当前登录会话，为空时显示公开入口与登录提示。
+ * @param onLogin 打开登录页。
+ * @param onOpenSearch 打开全站搜索。
+ * @param onOpenWrite 打开文章编辑器。
+ * @param onOpenDiscoveryMode 按传入的专题或合集分类打开发现页。
+ * @param onOpenTarget 打开指定的应用页面。
+ */
 @Composable
 internal fun NativeMoreScreen(
     scaffoldPadding: PaddingValues,
@@ -67,18 +78,21 @@ internal fun NativeMoreScreen(
         NativeMoreEntry("resources", nativePhrase("资源中心", "Resource center"), nativePhrase("浏览资源并查看积分兑换", "Browse resources and manage points"), Icons.Filled.AccountBalanceWallet),
         NativeMoreEntry("offline", nativePhrase("离线阅读", "Offline reading"), nativePhrase("打开已保存的文章和专题", "Open saved articles and topics"), Icons.Filled.Download),
     )
+    // 用文章和订阅图形区分个人入口与浏览分组中的站内导航、专题。
     val accountEntries = listOf(
         NativeMoreEntry("write", nativePhrase("写文章", "Write"), nativePhrase("创建文章草稿并继续编辑", "Create and edit an article draft"), Icons.Filled.Edit),
-        NativeMoreEntry("my-articles", nativePhrase("我的文章", "My articles"), nativePhrase("管理草稿、发布和文章数据", "Manage drafts, publishing, and article data"), Icons.Filled.LibraryBooks),
-        NativeMoreEntry("subscriptions", nativePhrase("我的订阅", "Subscriptions"), nativePhrase("查看作者、专题和合集更新", "View author, topic, and collection updates"), Icons.Filled.Topic),
+        NativeMoreEntry("my-articles", nativePhrase("我的文章", "My articles"), nativePhrase("管理草稿、发布和文章数据", "Manage drafts, publishing, and article data"), Icons.Filled.Article),
+        NativeMoreEntry("subscriptions", nativePhrase("我的订阅", "Subscriptions"), nativePhrase("查看作者、专题和合集更新", "View author, topic, and collection updates"), Icons.Filled.RssFeed),
         NativeMoreEntry("ai", nativePhrase("AI 助手", "AI assistant"), nativePhrase("对话、检索和写作工具", "Chat, retrieval, and writing tools"), Icons.Filled.AutoAwesome),
     )
+    // 根据会话角色决定是否在“更多”页提供后台快捷入口。
     val adminEntries = if (session?.isAdministrator == true || session?.isSuperAdmin == true) {
         listOf(NativeMoreEntry("admin", nativePhrase("后台管理", "Administration"), nativePhrase("管理内容、用户和站点设置", "Manage content, users, and site settings"), Icons.Filled.Settings))
     } else {
         emptyList()
     }
 
+    // 按浏览入口、个人功能和站点管理的顺序渲染，并复用宿主导航。
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(scaffoldPadding),
         contentPadding = PaddingValues(bottom = 28.dp),
