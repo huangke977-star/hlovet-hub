@@ -392,7 +392,18 @@
 .admin-overview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .admin-overview-item { display: grid; min-width: 0; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; border: 1px solid var(--control-line); border-radius: 8px; background: color-mix(in srgb, var(--panel) 84%, transparent); color: var(--foreground); padding: 12px; text-decoration: none; transition: border-color 140ms ease, background 140ms ease, transform 140ms ease; }
 .admin-overview-item:hover { border-color: color-mix(in srgb, var(--accent) 58%, var(--control-line)); background: color-mix(in srgb, var(--accent-soft) 35%, var(--panel)); transform: translateY(-1px); }
-.admin-overview-item-icon { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 7px; background: var(--surface-soft); color: var(--accent-strong); }
+/* 后台功能按语义色区分入口，低饱和底色在浅色主题下保持图形辨识度。 */
+.admin-overview-item-icon { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 7px; background: color-mix(in srgb, var(--admin-icon-tone) 14%, var(--surface-soft)); color: var(--admin-icon-tone); }
+.admin-overview-item-icon-blue { --admin-icon-tone: #2878c8; }
+.admin-overview-item-icon-indigo { --admin-icon-tone: #6356c7; }
+.admin-overview-item-icon-teal { --admin-icon-tone: #168b83; }
+.admin-overview-item-icon-amber { --admin-icon-tone: #aa7100; }
+.admin-overview-item-icon-orange { --admin-icon-tone: #c56825; }
+.admin-overview-item-icon-rose { --admin-icon-tone: #bf4c72; }
+.admin-overview-item-icon-violet { --admin-icon-tone: #8556bf; }
+.admin-overview-item-icon-green { --admin-icon-tone: #348b58; }
+.admin-overview-item-icon-red { --admin-icon-tone: #c24f4f; }
+.admin-overview-item-icon-slate { --admin-icon-tone: #5b6d7a; }
 .admin-overview-item-copy { display: grid; min-width: 0; gap: 3px; }
 .admin-overview-item-copy strong { overflow: hidden; font-size: 0.8rem; text-overflow: ellipsis; white-space: nowrap; }
 .admin-overview-item-copy small { overflow: hidden; color: var(--muted); font-size: 0.66rem; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }

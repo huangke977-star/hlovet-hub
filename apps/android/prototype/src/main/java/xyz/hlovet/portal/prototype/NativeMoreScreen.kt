@@ -68,26 +68,26 @@ internal fun NativeMoreScreen(
 ) {
     // 公开入口与登录后入口分组，避免匿名用户看到点击后才发现的空白业务页。
     val publicEntries = listOf(
-        NativeMoreEntry("topics", nativePhrase("专题", "Topics"), nativePhrase("按主题浏览文章", "Browse articles by topic"), Icons.Filled.Topic),
-        NativeMoreEntry("collections", nativePhrase("合集", "Collections"), nativePhrase("查看整理好的文章集合", "View curated article collections"), Icons.Filled.FolderOpen),
-        NativeMoreEntry("announcements", nativePhrase("站点公告", "Announcements"), nativePhrase("查看站点更新和重要通知", "View site updates and notices"), Icons.Filled.NotificationsNone),
-        NativeMoreEntry("navigation", nativePhrase("站内导航", "Site navigation"), nativePhrase("查找站点配置的入口", "Find configured site entries"), Icons.Filled.LibraryBooks),
-        NativeMoreEntry("tools", nativePhrase("工具中心", "Tools"), nativePhrase("搜索和整理常用工具", "Search and organize useful tools"), Icons.Filled.Build),
-        NativeMoreEntry("feedback", nativePhrase("问题反馈", "Report a problem"), nativePhrase("提交问题并查看处理进度", "Report issues and track progress"), Icons.Filled.Feedback),
-        NativeMoreEntry("suggestions", nativePhrase("意见建议", "Suggestions"), nativePhrase("提出建议并参与改进", "Share ideas and help improve the site"), Icons.Filled.Lightbulb),
-        NativeMoreEntry("resources", nativePhrase("资源中心", "Resource center"), nativePhrase("浏览资源并查看积分兑换", "Browse resources and manage points"), Icons.Filled.AccountBalanceWallet),
-        NativeMoreEntry("offline", nativePhrase("离线阅读", "Offline reading"), nativePhrase("打开已保存的文章和专题", "Open saved articles and topics"), Icons.Filled.Download),
+        NativeMoreEntry("topics", nativePhrase("专题", "Topics"), nativePhrase("按主题浏览文章", "Browse articles by topic"), Icons.Filled.Topic, NativeMenuIconTone.VIOLET),
+        NativeMoreEntry("collections", nativePhrase("合集", "Collections"), nativePhrase("查看整理好的文章集合", "View curated article collections"), Icons.Filled.FolderOpen, NativeMenuIconTone.INDIGO),
+        NativeMoreEntry("announcements", nativePhrase("站点公告", "Announcements"), nativePhrase("查看站点更新和重要通知", "View site updates and notices"), Icons.Filled.NotificationsNone, NativeMenuIconTone.ROSE),
+        NativeMoreEntry("navigation", nativePhrase("站内导航", "Site navigation"), nativePhrase("查找站点配置的入口", "Find configured site entries"), Icons.Filled.LibraryBooks, NativeMenuIconTone.BLUE),
+        NativeMoreEntry("tools", nativePhrase("工具中心", "Tools"), nativePhrase("搜索和整理常用工具", "Search and organize useful tools"), Icons.Filled.Build, NativeMenuIconTone.ORANGE),
+        NativeMoreEntry("feedback", nativePhrase("问题反馈", "Report a problem"), nativePhrase("提交问题并查看处理进度", "Report issues and track progress"), Icons.Filled.Feedback, NativeMenuIconTone.TEAL),
+        NativeMoreEntry("suggestions", nativePhrase("意见建议", "Suggestions"), nativePhrase("提出建议并参与改进", "Share ideas and help improve the site"), Icons.Filled.Lightbulb, NativeMenuIconTone.AMBER),
+        NativeMoreEntry("resources", nativePhrase("资源中心", "Resource center"), nativePhrase("浏览资源并查看积分兑换", "Browse resources and manage points"), Icons.Filled.AccountBalanceWallet, NativeMenuIconTone.GREEN),
+        NativeMoreEntry("offline", nativePhrase("离线阅读", "Offline reading"), nativePhrase("打开已保存的文章和专题", "Open saved articles and topics"), Icons.Filled.Download, NativeMenuIconTone.SLATE),
     )
     // 用文章和订阅图形区分个人入口与浏览分组中的站内导航、专题。
     val accountEntries = listOf(
-        NativeMoreEntry("write", nativePhrase("写文章", "Write"), nativePhrase("创建文章草稿并继续编辑", "Create and edit an article draft"), Icons.Filled.Edit),
-        NativeMoreEntry("my-articles", nativePhrase("我的文章", "My articles"), nativePhrase("管理草稿、发布和文章数据", "Manage drafts, publishing, and article data"), Icons.Filled.Article),
-        NativeMoreEntry("subscriptions", nativePhrase("我的订阅", "Subscriptions"), nativePhrase("查看作者、专题和合集更新", "View author, topic, and collection updates"), Icons.Filled.RssFeed),
-        NativeMoreEntry("ai", nativePhrase("AI 助手", "AI assistant"), nativePhrase("对话、检索和写作工具", "Chat, retrieval, and writing tools"), Icons.Filled.AutoAwesome),
+        NativeMoreEntry("write", nativePhrase("写文章", "Write"), nativePhrase("创建文章草稿并继续编辑", "Create and edit an article draft"), Icons.Filled.Edit, NativeMenuIconTone.BLUE),
+        NativeMoreEntry("my-articles", nativePhrase("我的文章", "My articles"), nativePhrase("管理草稿、发布和文章数据", "Manage drafts, publishing, and article data"), Icons.Filled.Article, NativeMenuIconTone.TEAL),
+        NativeMoreEntry("subscriptions", nativePhrase("我的订阅", "Subscriptions"), nativePhrase("查看作者、专题和合集更新", "View author, topic, and collection updates"), Icons.Filled.RssFeed, NativeMenuIconTone.ROSE),
+        NativeMoreEntry("ai", nativePhrase("AI 助手", "AI assistant"), nativePhrase("对话、检索和写作工具", "Chat, retrieval, and writing tools"), Icons.Filled.AutoAwesome, NativeMenuIconTone.VIOLET),
     )
     // 根据会话角色决定是否在“更多”页提供后台快捷入口。
     val adminEntries = if (session?.isAdministrator == true || session?.isSuperAdmin == true) {
-        listOf(NativeMoreEntry("admin", nativePhrase("后台管理", "Administration"), nativePhrase("管理内容、用户和站点设置", "Manage content, users, and site settings"), Icons.Filled.Settings))
+        listOf(NativeMoreEntry("admin", nativePhrase("后台管理", "Administration"), nativePhrase("管理内容、用户和站点设置", "Manage content, users, and site settings"), Icons.Filled.Settings, NativeMenuIconTone.SLATE))
     } else {
         emptyList()
     }
@@ -174,6 +174,7 @@ private data class NativeMoreEntry(
     val title: String,
     val description: String,
     val icon: ImageVector,
+    val iconTone: NativeMenuIconTone,
 )
 
 /** 渲染一组紧凑的玻璃入口行，保持不同功能页使用同一行高和交互反馈。 */
@@ -210,7 +211,7 @@ private fun NativeMoreEntryRow(entry: NativeMoreEntry, onClick: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(entry.icon, contentDescription = null, tint = HlovetUi.accent, modifier = Modifier.size(22.dp))
+        Icon(entry.icon, contentDescription = null, tint = nativeMenuIconTint(entry.iconTone), modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(entry.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

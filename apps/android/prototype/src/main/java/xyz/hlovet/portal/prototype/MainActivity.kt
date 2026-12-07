@@ -73,11 +73,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -86,6 +90,9 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -96,9 +103,13 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Logout
@@ -110,16 +121,21 @@ import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Redeem
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Report
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.ThumbUpOffAlt
+import androidx.compose.material.icons.filled.Topic
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -10972,6 +10988,7 @@ internal fun NativeChatImagePreviewDialog(
     }
 }
 
+/** 展示个人资料及按功能分组的个人入口，管理员入口继续依据当前会话权限控制。 */
 @Composable
 private fun ProfileScreen(
     padding: PaddingValues,
@@ -10991,6 +11008,7 @@ private fun ProfileScreen(
     onOpenPrivacy: () -> Unit,
     onLogout: () -> Unit,
 ) {
+    // 个人资料和登录状态放在各功能入口之前，保持账号身份及当前会话操作可见。
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(padding),
         contentPadding = PaddingValues(bottom = 24.dp),
@@ -10998,12 +11016,14 @@ private fun ProfileScreen(
     ) {
         item { AppHeader(nativePhrase("我的", "Profile"), nativePhrase("账号、内容和安全设置", "Account, content, and security")) }
         item {
+            // 未登录时提供登录入口，已登录时展示个人身份、资料编辑和退出操作。
             Card(
                 modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth(),
                 shape = HlovetUi.cardShape,
                 colors = CardDefaults.cardColors(containerColor = SurfaceAccent),
             ) {
                 if (session == null) {
+                    // 未登录账号只显示身份验证入口，不展示任何需要会话的个人操作。
                     ListItem(
                         headlineContent = { Text(nativePhrase("登录账号", "Sign in"), fontWeight = FontWeight.Bold, fontSize = 15.sp) },
                         supportingContent = { Text(nativePhrase("登录后同步个人主题和卡片配置", "Sign in to sync your theme and card settings"), color = TextMuted, fontSize = 11.sp) },
@@ -11013,6 +11033,7 @@ private fun ProfileScreen(
                         modifier = Modifier.testTag("native-profile-login").clickable(onClick = onLogin),
                     )
                 } else {
+                    // 已登录账号显示当前用户及资料编辑、退出两个会话操作。
                     ListItem(
                         headlineContent = { Text(session.nickname, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
                         supportingContent = {
@@ -11061,6 +11082,7 @@ private fun ProfileScreen(
             }
         }
         if (session != null && !profileError.isNullOrBlank()) {
+            // 资料读取失败保留页面入口，并在身份卡片下方显示错误。
             item {
                 Text(
                     profileError,
@@ -11071,6 +11093,7 @@ private fun ProfileScreen(
             }
         }
         if (session != null && profile != null) {
+            // 统计和成长信息仅在会话及资料数据均已加载后展示。
             item {
                 ProfileStatsCard(profile)
             }
@@ -11079,6 +11102,7 @@ private fun ProfileScreen(
             }
         }
         if (session != null) {
+            // 积分成长卡片从当前用户摘要读取，并保留积分详情导航。
             item {
                 ProfileGrowthCard(
                     summary = reputation,
@@ -11089,98 +11113,103 @@ private fun ProfileScreen(
             }
         }
         item {
+            // 站点常用入口使用各自语义图标，分别进入工作台、导航和工具页。
             ProfileSection(
                 title = nativePhrase("站点入口", "Site"),
                 rows = listOf(
-                    ProfileSectionRow(nativePhrase("个人工作台", "Dashboard")) { onOpenAccountTarget(AccountTarget.Dashboard) },
-                    ProfileSectionRow(nativePhrase("站内导航", "Navigation")) { onOpenAccountTarget(AccountTarget.Navigation) },
-                    ProfileSectionRow(nativePhrase("工具中心", "Tools")) { onOpenAccountTarget(AccountTarget.Tools) },
+                    ProfileSectionRow(nativePhrase("个人工作台", "Dashboard"), Icons.Filled.Dashboard, NativeMenuIconTone.BLUE) { onOpenAccountTarget(AccountTarget.Dashboard) },
+                    ProfileSectionRow(nativePhrase("站内导航", "Navigation"), Icons.Filled.Explore, NativeMenuIconTone.TEAL) { onOpenAccountTarget(AccountTarget.Navigation) },
+                    ProfileSectionRow(nativePhrase("工具中心", "Tools"), Icons.Filled.Build, NativeMenuIconTone.ORANGE) { onOpenAccountTarget(AccountTarget.Tools) },
                 ),
-                icon = Icons.Filled.Explore,
             )
         }
         item {
+            // 内容入口按文章、收藏、互动、阅读记录和订阅用途区分图标与色调。
             val contentRows = buildList {
-                add(ProfileSectionRow(nativePhrase("我的文章", "My articles"), articleCenterSummary?.mine, onOpenMyArticles))
-                add(ProfileSectionRow(nativePhrase("我的收藏", "Favorites"), articleCenterSummary?.favorites) { onOpenAccountTarget(AccountTarget.MyFavorites) })
-                add(ProfileSectionRow(nativePhrase("我点赞的", "Liked"), articleCenterSummary?.liked) { onOpenAccountTarget(AccountTarget.MyLiked) })
-                add(ProfileSectionRow(nativePhrase("稍后阅读", "Read later"), articleCenterSummary?.readLater) { onOpenAccountTarget(AccountTarget.ReadLater) })
-                add(ProfileSectionRow(nativePhrase("阅读历史", "Reading history"), articleCenterSummary?.history) { onOpenAccountTarget(AccountTarget.ReadingHistory) })
-                add(ProfileSectionRow(nativePhrase("我的订阅", "Subscriptions"), articleCenterSummary?.subscriptions) { onOpenAccountTarget(AccountTarget.SubscriptionFeed) })
-                add(ProfileSectionRow(nativePhrase("我的合集", "My collections")) { onOpenAccountTarget(AccountTarget.MyCollections) })
-                add(ProfileSectionRow(nativePhrase("文章模板", "Article templates")) { onOpenAccountTarget(AccountTarget.TemplateManagement) })
-                add(ProfileSectionRow(nativePhrase("离线阅读", "Offline reading")) { onOpenAccountTarget(AccountTarget.Offline) })
-                add(ProfileSectionRow(nativePhrase("匿名话题", "Anonymous topics")) { onOpenAccountTarget(AccountTarget.AnonymousTopics) })
-                add(ProfileSectionRow(nativePhrase("推荐反馈", "Recommendation feedback")) { onOpenAccountTarget(AccountTarget.RecommendationFeedback) })
+                add(ProfileSectionRow(nativePhrase("我的文章", "My articles"), Icons.Filled.Article, NativeMenuIconTone.BLUE, articleCenterSummary?.mine, onOpenMyArticles))
+                add(ProfileSectionRow(nativePhrase("我的收藏", "Favorites"), Icons.Filled.BookmarkBorder, NativeMenuIconTone.ROSE, articleCenterSummary?.favorites) { onOpenAccountTarget(AccountTarget.MyFavorites) })
+                add(ProfileSectionRow(nativePhrase("我点赞的", "Liked"), Icons.Filled.ThumbUp, NativeMenuIconTone.ORANGE, articleCenterSummary?.liked) { onOpenAccountTarget(AccountTarget.MyLiked) })
+                add(ProfileSectionRow(nativePhrase("稍后阅读", "Read later"), Icons.Filled.Bookmark, NativeMenuIconTone.INDIGO, articleCenterSummary?.readLater) { onOpenAccountTarget(AccountTarget.ReadLater) })
+                add(ProfileSectionRow(nativePhrase("阅读历史", "Reading history"), Icons.Filled.History, NativeMenuIconTone.SLATE, articleCenterSummary?.history) { onOpenAccountTarget(AccountTarget.ReadingHistory) })
+                add(ProfileSectionRow(nativePhrase("我的订阅", "Subscriptions"), Icons.Filled.RssFeed, NativeMenuIconTone.TEAL, articleCenterSummary?.subscriptions) { onOpenAccountTarget(AccountTarget.SubscriptionFeed) })
+                add(ProfileSectionRow(nativePhrase("我的合集", "My collections"), Icons.Filled.FolderOpen, NativeMenuIconTone.VIOLET) { onOpenAccountTarget(AccountTarget.MyCollections) })
+                add(ProfileSectionRow(nativePhrase("文章模板", "Article templates"), Icons.Filled.Description, NativeMenuIconTone.AMBER) { onOpenAccountTarget(AccountTarget.TemplateManagement) })
+                add(ProfileSectionRow(nativePhrase("离线阅读", "Offline reading"), Icons.Filled.Download, NativeMenuIconTone.GREEN) { onOpenAccountTarget(AccountTarget.Offline) })
+                add(ProfileSectionRow(nativePhrase("匿名话题", "Anonymous topics"), Icons.Filled.VisibilityOff, NativeMenuIconTone.VIOLET) { onOpenAccountTarget(AccountTarget.AnonymousTopics) })
+                add(ProfileSectionRow(nativePhrase("推荐反馈", "Recommendation feedback"), Icons.Filled.Tune, NativeMenuIconTone.TEAL) { onOpenAccountTarget(AccountTarget.RecommendationFeedback) })
                 if (session?.isSuperAdmin == true || session?.isAdministrator == true) {
-                    add(ProfileSectionRow(nativePhrase("专题管理", "Topic management")) { onOpenAccountTarget(AccountTarget.TopicManagement) })
+                    // 专题管理只对管理员显示，与后台角色检查保持一致。
+                    add(ProfileSectionRow(nativePhrase("专题管理", "Topic management"), Icons.Filled.Topic, NativeMenuIconTone.INDIGO) { onOpenAccountTarget(AccountTarget.TopicManagement) })
                 }
             }
             ProfileSection(
                 title = nativePhrase("内容管理", "Content"),
                 rows = contentRows,
-                icon = Icons.Filled.LibraryBooks,
             )
         }
         item {
+            // 凭据、设备、双因素、通行密钥、集成和举报入口按其安全职责区分图标。
             ProfileSection(
                 title = nativePhrase("账号与隐私", "Account and privacy"),
                 rows = listOf(
-                    ProfileSectionRow(nativePhrase("账号凭据", "Credentials"), onClick = onOpenPrivacy),
-                    ProfileSectionRow(nativePhrase("登录设备", "Signed-in devices")) { onOpenAccountTarget(AccountTarget.Sessions) },
-                    ProfileSectionRow(nativePhrase("双因素认证", "Two-factor authentication"), onClick = onOpenPrivacy),
-                    ProfileSectionRow(nativePhrase("通行密钥", "Passkeys"), onClick = onOpenPrivacy),
-                    ProfileSectionRow(nativePhrase("集成管理", "Integrations")) { onOpenAccountTarget(AccountTarget.Integrations) },
-                    ProfileSectionRow(nativePhrase("我的举报", "My reports")) { onOpenAccountTarget(AccountTarget.MyReports) },
+                    ProfileSectionRow(nativePhrase("账号凭据", "Credentials"), Icons.Filled.Key, NativeMenuIconTone.BLUE, onClick = onOpenPrivacy),
+                    ProfileSectionRow(nativePhrase("登录设备", "Signed-in devices"), Icons.Filled.Devices, NativeMenuIconTone.TEAL) { onOpenAccountTarget(AccountTarget.Sessions) },
+                    ProfileSectionRow(nativePhrase("双因素认证", "Two-factor authentication"), Icons.Filled.Security, NativeMenuIconTone.GREEN, onClick = onOpenPrivacy),
+                    ProfileSectionRow(nativePhrase("通行密钥", "Passkeys"), Icons.Filled.Fingerprint, NativeMenuIconTone.INDIGO, onClick = onOpenPrivacy),
+                    ProfileSectionRow(nativePhrase("集成管理", "Integrations"), Icons.Filled.Link, NativeMenuIconTone.VIOLET) { onOpenAccountTarget(AccountTarget.Integrations) },
+                    ProfileSectionRow(nativePhrase("我的举报", "My reports"), Icons.Filled.Flag, NativeMenuIconTone.ORANGE) { onOpenAccountTarget(AccountTarget.MyReports) },
                 ),
-                icon = Icons.Filled.Settings,
             )
         }
         item {
+            // 积分相关入口分别表示资源钱包、账目、兑换和收益趋势。
             ProfileSection(
                 title = nativePhrase("积分与资源", "Points and resources"),
                 rows = listOf(
-                    ProfileSectionRow(nativePhrase("资源中心", "Resource center")) { onOpenAccountTarget(AccountTarget.ResourceCenter) },
-                    ProfileSectionRow(nativePhrase("积分明细", "Points activity")) { onOpenAccountTarget(AccountTarget.Points) },
-                    ProfileSectionRow(nativePhrase("兑换记录", "Redemptions")) { onOpenAccountTarget(AccountTarget.ResourceOrders) },
-                    ProfileSectionRow(nativePhrase("资源收益", "Resource earnings")) { onOpenAccountTarget(AccountTarget.ResourceEarnings) },
+                    ProfileSectionRow(nativePhrase("资源中心", "Resource center"), Icons.Filled.AccountBalanceWallet, NativeMenuIconTone.GREEN) { onOpenAccountTarget(AccountTarget.ResourceCenter) },
+                    ProfileSectionRow(nativePhrase("积分明细", "Points activity"), Icons.Filled.ReceiptLong, NativeMenuIconTone.AMBER) { onOpenAccountTarget(AccountTarget.Points) },
+                    ProfileSectionRow(nativePhrase("兑换记录", "Redemptions"), Icons.Filled.Redeem, NativeMenuIconTone.ROSE) { onOpenAccountTarget(AccountTarget.ResourceOrders) },
+                    ProfileSectionRow(nativePhrase("资源收益", "Resource earnings"), Icons.Filled.TrendingUp, NativeMenuIconTone.TEAL) { onOpenAccountTarget(AccountTarget.ResourceEarnings) },
                 ),
-                icon = Icons.Filled.AutoAwesome,
             )
         }
         item {
+            // AI 助手保留独立能力标识，避免与资源与积分入口共用图标。
             ProfileSection(
                 title = nativePhrase("AI 助手", "AI assistant"),
-                rows = listOf(ProfileSectionRow(nativePhrase("AI 助手", "AI assistant")) { onOpenAccountTarget(AccountTarget.AiAssistant) }),
-                icon = Icons.Filled.AutoAwesome,
+                rows = listOf(ProfileSectionRow(nativePhrase("AI 助手", "AI assistant"), Icons.Filled.AutoAwesome, NativeMenuIconTone.VIOLET) { onOpenAccountTarget(AccountTarget.AiAssistant) }),
             )
         }
         item {
+            // 公告、问题反馈和建议分别使用通知、对话和灵感图标。
             ProfileSection(
                 title = nativePhrase("帮助与反馈", "Help and feedback"),
                 rows = listOf(
-                    ProfileSectionRow(nativePhrase("站点公告", "Announcements")) { onOpenAccountTarget(AccountTarget.Announcements) },
-                    ProfileSectionRow(nativePhrase("问题反馈", "Report a problem")) { onOpenAccountTarget(AccountTarget.Feedback) },
-                    ProfileSectionRow(nativePhrase("意见建议", "Suggestions")) { onOpenAccountTarget(AccountTarget.Suggestions) },
+                    ProfileSectionRow(nativePhrase("站点公告", "Announcements"), Icons.Filled.Campaign, NativeMenuIconTone.ROSE) { onOpenAccountTarget(AccountTarget.Announcements) },
+                    ProfileSectionRow(nativePhrase("问题反馈", "Report a problem"), Icons.Filled.ChatBubbleOutline, NativeMenuIconTone.BLUE) { onOpenAccountTarget(AccountTarget.Feedback) },
+                    ProfileSectionRow(nativePhrase("意见建议", "Suggestions"), Icons.Filled.Lightbulb, NativeMenuIconTone.AMBER) { onOpenAccountTarget(AccountTarget.Suggestions) },
                 ),
-                icon = Icons.Filled.ChatBubbleOutline,
             )
         }
     }
 }
 
+/** 描述个人中心单条入口的数据，图标和色调随业务项设置以消除分组内的重复图形。 */
 private data class ProfileSectionRow(
     val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val iconTone: NativeMenuIconTone,
     val count: Int? = null,
     val onClick: () -> Unit,
 )
 
+/** 绘制带分组标题的个人入口列表，每行使用自己的语义图标并保持原点击路由。 */
 @Composable
 private fun ProfileSection(
     title: String,
     rows: List<ProfileSectionRow>,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
 ) {
+    // 分组标题只负责标识业务范围，图形标识放在具体入口行，避免整个分组复用同一个图标。
     Column(Modifier.padding(horizontal = 20.dp)) {
         Text(title, color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 2.dp, bottom = 7.dp))
         Card(
@@ -11189,10 +11218,11 @@ private fun ProfileSection(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column {
+                // 每个入口行使用自身的图标与色调，统计数字和原有点击行为保持绑定在同一条目。
                 rows.forEachIndexed { index, row ->
                     ListItem(
                         headlineContent = { Text(row.label, fontSize = 13.sp) },
-                        leadingContent = { Icon(icon, contentDescription = null, tint = Accent) },
+                        leadingContent = { Icon(row.icon, contentDescription = null, tint = nativeMenuIconTint(row.iconTone)) },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 row.count?.let { count ->
