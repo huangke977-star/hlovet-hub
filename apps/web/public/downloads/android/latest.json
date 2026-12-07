@@ -1,15 +1,16 @@
 {
   "platform": "android",
   "channel": "test",
-  "versionName": "0.1.0",
-  "versionCode": 1,
-  "fileName": "hlovet-native-0.1.0.apk",
-  "apkUrl": "https://github.com/huangke977-star/hlovet-hub/releases/download/android-native-v0.1.0/hlovet-native-0.1.0.apk",
-  "sizeBytes": 61868494,
-  "sha256": "B904B309C4C546CA75DD1A2AAB277ED7FCDC704528005B885A34E708D7322D10",
-  "updatedAt": "2026-12-05T19:09:09+08:00",
+  "versionName": "0.1.1",
+  "versionCode": 2,
+  "fileName": "hlovet-native-0.1.1.apk",
+  "apkUrl": "https://github.com/huangke977-star/hlovet-hub/releases/download/android-native-v0.1.1/hlovet-native-0.1.1.apk",
+  "sizeBytes": 61868450,
+  "sha256": "FDE160206026A05E3D24AE644D4C09320CCC77E6B94F43047E44A7E98B4E53D6",
+  "updatedAt": "2026-12-07T21:05:24+08:00",
   "notes": [
     "HLOVET Android 原生测试版，连接 https://5200918.xyz。",
-    "修复首次兴趣引导和发现页返回问题，支持游客打开离线阅读。"
+    "按功能区分 Android 后台、更多页和个人中心的菜单图标与配色。",
+    "修复专题编辑中的文章选择，支持分页读取全站已发布文章。"
   ]
 }
