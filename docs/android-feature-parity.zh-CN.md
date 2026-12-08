@@ -1,12 +1,40 @@
 # Android 与 PC 功能覆盖矩阵
 
+## 生产验收与菜单图标复核（2026-12-07）
+
+- Android 15 安装当前源码构建的独立生产包 `xyz.hlovet.portal.productionqa.run20261207icons`，主 APK 和测试 APK 均构建成功。个人中心实拍确认工作台、站内导航、工具、文章、收藏、点赞、稍后阅读、历史和订阅使用对应图标。从个人中心点击“站内导航”，已加载生产导航数据。源码核对为后台 `24/24`、“更多” `14/14`、个人中心 `29/29` 个不同图形配置。生产搜索在该包复跑 `1/1` 通过。证据为 `apps/android/tmp-production-android-profile-icons-20261207.png`、`apps/android/tmp-qa-profile-to-production-navigation-1207.xml` 和 `apps/android/tmp-production-search-icons-20261207.txt`。
+- Android 15 的生产普通管理员会话显示 `15` 个授权后台入口。在内容管理中新建停用导航分类 `AndroidQA-Navigation-1207-icons`，保存分类说明后刷新并重新打开，回显 `Production-readback-1207`。同分类下创建停用条目 `AndroidQA-Entry-1207-icons`，刷新后列表回显标题、地址和停用状态。生产公开导航接口返回 HTTP `200` 和 `8` 个分类，两条测试记录均未出现在公开结果中。分类和条目保留为停用。证据为 `apps/android/tmp-qa-portal-disabled-category-*-1207.xml` 和 `apps/android/tmp-qa-portal-disabled-entry-*-1207.xml`。
+- Android 15 执行 `NativeAdminFormTest` 共 `19/19` 通过，失败、错误和跳过均为 `0`。该测试通过设备内 MockWebServer 覆盖后台表单校验、失败重试和结果回显。
+- 测试举报在管理端处理后，提交方的“我的举报”回显已处理和处理反馈。反馈、群聊、公告和匿名话题的终态分别回显已解决、解除限制、已归档和已关闭。
+- 专题编辑原先发送 `pageSize=100`，超过生产接口每页 50 条的限制。提交 `902ef8c` 按 50 条读取全站已发布文章并按文章编号合并分页。Android 15 在生产创建并编辑 `Android-QA-Topic-1207`，刷新重开回显新文案、登录可见和停用状态，游客详情返回 `404`。设备回环用例验证了第二页的文章可选。
+- Android 11 超级管理员在生产备份管理中下载 `manual-20261206_202212.sql.gz`，通过系统文件选择器保存至 Downloads。文件为 `319715` 字节，SHA-256 与服务器源文件一致，设备端可以解压。数据库恢复会覆盖生产数据，需要独立恢复目标。
+- 普通管理员的 Android 后台显示 15 个授权入口，超级管理员显示 24 个入口。用于补充验收的专用超管成功登录并通过兴趣引导。测试登录时临时调整的非信任设备邮箱验证已恢复，公开安全策略回读确认 SMTP、注册邮件验证、找回密码和非信任设备邮箱验证均启用。
+- Android 15 和 Android 11 使用各自生产测试账号接受好友申请并建立会话。语音通话完成接听、连接、静音切换和挂断同步，双方回显 `00:42`。视频通话完成双向出帧、切换摄像头及挂断同步，复跑双方回显 `00:25`。双方通话截图和层级保存在 `apps/android/tmp-qa-webrtc-retest-active-*`，实际双向收听及不同实体网络间的通话质量仍需音频采集与独立网络设备。
+- 使用当前工作区源码生成独立生产 QA 包 `xyz.hlovet.portal.productionqa.run20261207p7k4`，确认 APK 内 API 地址为 `https://5200918.xyz/api`、站点地址为 `https://5200918.xyz`，主包和 AndroidTest 包均成功安装到 Android 15 `emulator-5554`。生产搜索用例 `1/1` 通过；匿名话题用例 `1/1` 通过，覆盖创建、发言、PNG 附件上传与预览、创建者身份恢复、点赞、关闭、重新开放和再次关闭。场景标记为 `1207p7k4`，服务端测试数据按既定规则保留，最终状态为 `closed`。
+- 当前源码独立生产包构建执行 `:prototype:assembleDebug` 和 `:prototype:assembleAndroidTest`，均 `BUILD SUCCESSFUL`；构建只报告 Android SDK XML 版本提示和既有 `OpenInNew` deprecated 警告。JVM 单测报告为 `386/386`，失败、错误和跳过均为 `0`；PC 后台首页 `apps/web/src/app/admin/page.tsx` 定向 ESLint 通过。
+- 提交 `9c95fae` 和 `eeca3c3` 为 PC 后台及 Android 原生菜单按业务区分图形和配色。生产 Web 已部署 `eeca3c3`，超管实际看到 19 个不同图形、10 种配色，普通管理员的 13 个入口也各有独立图形。Android 独立生产验收包的后台、“更多”和个人中心分别配置 24、14 和 29 种图形。生产 PC 截图为 `apps/android/tmp-production-web-admin-icons-colors-20261207.png`。
+- Android 原生测试版 `0.1.1`（版本编码 `2`）从提交 `ff1949c` 构建，Release 构建、Lint 和正式证书验签通过。Android 11 和 Android 15 均覆盖安装成功并冷启动，Android 15 的 `5200918.xyz` App Links 状态为 `verified`。从公开发布链接完整下载 `61868450` 字节，SHA-256 为 `FDE160206026A05E3D24AE644D4C09320CCC77E6B94F43047E44A7E98B4E53D6`。[预发行版](https://github.com/huangke977-star/hlovet-hub/releases/tag/android-native-v0.1.1)
+- 提交 `30fe992` 的 Web 镜像已上线。Chrome 实测生产 `/install` 显示 `0.1.1`，下载按钮指向对应发布文件。Android 11 超管在生产安装包后台通过系统文件选择器选择签名 APK，完成上传并启用 `0.1.1`，刷新后仍回显版本、通道和 SHA-256，生产 API 记录 `id=1` 为启用状态。生产下载地址返回 `61868450` 字节，SHA-256 为 `FDE160206026A05E3D24AE644D4C09320CCC77E6B94F43047E44A7E98B4E53D6`，与 API 记录及本地发布文件一致。线上安装页与完整文件下载均已核验。
+- 本轮从真实生产服务器重新执行公开接口检查，健康、就绪、站点分发资源、文章、评论、专题、合集及合集 RSS 共 `16/16` 通过。路由/API 对齐审计为 PC 用户路由 `70/70`、后台入口 `24/24`、API 模块 `27/27`，未发现确认遗漏。公开检查只证明真实 GET 读取链路，不替代登录态权限或写操作验收。
+- 使用当前工作区重新构建 `:prototype:testDebugUnitTest`、`:prototype:compileDebugAndroidTestKotlin`、`:prototype:assembleDebug` 和 `:prototype:assembleAndroidTest`，均 `BUILD SUCCESSFUL`。JVM 测试报告为 `386/386`，失败、错误和跳过均为 `0`。独立生产 QA 包在 Android 15 和 Android 11 上执行 `NativeProductionSearchDeviceTest`，分别 `1/1` 通过，失败、错误和跳过均为 `0`，验证生产专题、资源文章、资源中心入口和 PC 链接格式搜索状态返回。
+- 既有 12 月 5 日生产验收仍有效，包含生产匿名话题生命周期 `2/2`、生产搜索返回 `1/1`、管理员举报处理、反馈回复、群聊限制/解除、公告草稿/发布/归档、专题编辑、资源积分、文章计划自然发布/下线、离线文章图片渲染和正式包 App Links。当前生产安全配置备份回读为 SMTP、注册邮箱验证、找回密码和非信任设备邮箱验证均启用，未留下临时关闭状态。相关设备 XML 和生产回读证据均保留在 `apps/android/tmp-*`。
+- 本次生产验收排除静态映射统计和外部供应商功能。Google 成功授权、FCM 后台推送、OSS/R2 备份与恢复、OCR、语音转文字、图像生成及外部 AI/媒体调用按排除范围记录。Passkey 成功注册和登录需在正式签名包的设备凭据提供方完成验证。
+
+## Android 生产验收收尾复核（2026-12-08）
+
+- Android 15 独立生产 QA 包搜索专项 `1/1` 通过，匿名话题生命周期专项 `1/1` 通过；Android 11 同一生产配置下搜索和匿名话题生命周期共 `2/2` 通过。匿名话题专项实际覆盖创建、发言、PNG 附件上传与预览、创建者身份恢复、点赞、关闭、重新开放和再次关闭，测试记录保留在服务器并以关闭状态结束。
+- Android 11 和 Android 15 的后台表单隔离回归各 `19/19` 通过，失败、错误和跳过均为 `0`。该回归使用设备内 MockWebServer，只证明表单校验、失败重试、权限分支和结果回显，不替代生产数据库写入验收。
+- 当前工作区 `:prototype:testDebugUnitTest` 为 `386/386`，`:prototype:assembleDebug` 和 `:prototype:assembleAndroidTest` 均 `BUILD SUCCESSFUL`。生产 APK 下载完整，文件大小 `61868450` 字节，SHA-256 为 `FDE160206026A05E3D24AE644D4C09320CCC77E6B94F43047E44A7E98B4E53D6`，与发布记录一致。
+- 本轮补齐 Android 安装包管理页私有函数的中文职责、参数和返回值注释，并保留 APK 流式读取和大小限制逻辑。现有 `.dockerignore`、`apps/android/tmp-*` 证据和工作区其它改动未清理。
+- 当前仍未形成真实供应商闭环的项目为 Google 成功授权、Passkey 凭据注册与登录、FCM 后台到达、OSS/R2 备份恢复、OCR、语音转文字、图片生成、外部 AI/媒体调用，以及真实音频收听和独立实体网络间的 WebRTC 质量验收。相关 Android 功能代码已保留并按缺少条件记录为未验证。
+
 ## 当前目标与生产验收口径（2026-11-25）
 
 完成 PC 已有功能对应的 Android 原生移植。按页面逐项核对 PC 入口、服务端接口、Android 状态与交互。先补齐代码和非设备验证，再集中执行设备回归。故障定位所需的聚焦设备用例随修复执行。
 
 生产验收覆盖功能实际操作，包括在对应角色和专用测试数据上登录、提交、保存及读取结果。源码通过验证后推送。涉及服务端变更时按生产发布流程部署并确认服务就绪。Android 客户端用连接生产 API 的构建在设备上核对。
 
-设备或构建任务启动前检查可用物理内存，门槛为 `8 GiB`。保留现有工作区改动、历史 `tmp-*` 证据和业务数据。写操作使用可追溯的测试数据。Google/Passkey、FCM、生产 WebRTC、OSS/R2、外部 AI 和媒体服务按各自的真实条件验收，缺少条件的项目单独记录。
+设备或构建任务启动前记录可用物理内存，但按用户后续要求不再以 `8 GiB` 作为硬性拦截条件。保留现有工作区改动、历史 `tmp-*` 证据和业务数据。写操作使用可追溯的测试数据。Google/Passkey、FCM、生产 WebRTC、OSS/R2、外部 AI 和媒体服务按各自的真实条件验收，缺少条件的项目单独记录。
 
 生产匿名话题专项使用独立应用包名 `xyz.hlovet.portal.productionqa.run…` 和 `NativeProductionAnonymousTopicDeviceTest`。仅在显式传入对应包名和一次性 `productionAnonymousCase` 场景编号且配置为生产 API 时运行。每次创建一个带 `Android QA` 标记的话题并保留其测试记录。设备回环夹具继续用于稳定复现请求竞态。GitHub Actions 的 Android parity checks 支持显式选择运行回环或生产设备用例。
 

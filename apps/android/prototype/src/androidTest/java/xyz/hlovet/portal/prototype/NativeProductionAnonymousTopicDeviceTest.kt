@@ -130,12 +130,26 @@ class NativeProductionAnonymousTopicDeviceTest {
             val attachment = NativeAnonymousTopicApi.get(context, id).messages.flatMap { it.attachments }.single { it.originalName == name }
             assertEquals("image/png", attachment.mimeType)
             compose.onNode(thumbnail and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
-            // 预览内容嵌套于详情语义树，使用原图节点标记避免祖先筛选误排除预览。
+            // 预览图片已有独立 testTag，直接按图片节点断言，避免跨 Dialog 根节点筛选祖先。
             val previewClose = hasContentDescription("关闭图片预览") or hasContentDescription("Close image preview")
             waitFor(previewClose)
             compose.onNode(previewClose).assertIsDisplayed()
             val previewImage = hasTestTag("native-chat-image-preview-${attachment.id}")
-            waitFor(previewImage)
+            val previewFailure = hasText("图片加载失败，请检查网络后重试。") or
+                hasText("Image loading failed. Check your connection and try again.")
+            // 图片下载最多等待 60 秒，测试需等到成功图片或明确失败文案再判断结果。
+            compose.waitUntil(65_000) {
+                val imageReady = compose.onAllNodes(previewImage, useUnmergedTree = true)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                val imageFailed = compose.onAllNodes(previewFailure, useUnmergedTree = true)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                imageReady || imageFailed
+            }
+            if (compose.onAllNodes(previewFailure, useUnmergedTree = true)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            ) {
+                error("生产匿名附件预览已显示加载失败状态，attachmentId=${attachment.id}, downloadPath=${attachment.downloadUrl.substringBefore('?')}")
+            }
             compose.onNode(previewImage).assertIsDisplayed()
             val original = requireNotNull(
                 NativeOfflineCache.loadCachedMediaFile(context, attachment.downloadUrl, NativeOfflineOwner.PUBLIC),
